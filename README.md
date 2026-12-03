@@ -102,9 +102,21 @@ Submit a source file and wait for the result:
 ./lgc submit P1001 --lang 'C++20' --o2 --source solution.cpp
 ```
 
-Use `--no-wait` to return as soon as the submission is accepted. The exit
-status distinguishes usage, authentication, submission, and observation
-failures; `--json` emits a versioned result envelope for command results.
+Options use the GNU convention: long options take two hyphens, and many have a
+single-letter shorthand. The submission above can also be written as:
+
+```sh
+./lgc submit P1001 -l 'C++20' -o -s solution.cpp
+```
+
+The shorthands are `-c`/`--config`, `-j`/`--json`, `-p`/`--problem`,
+`-l`/`--lang`, `-s`/`--source`, `-o`/`--o2`, `-n`/`--no-wait`,
+`-r`/`--raw`, `-a`/`--account`, `-f`/`--force`, and `-h`/`--help`.
+
+Use `--no-wait` (or `-n`) to return as soon as the submission is accepted. The
+exit status distinguishes usage, authentication, submission, and observation
+failures; `--json` (or `-j`) emits a versioned result envelope for command
+results.
 
 ## Repository layout
 

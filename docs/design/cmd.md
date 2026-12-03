@@ -205,13 +205,14 @@ it is not exported as library API.
 ### Global options
 
 Every command accepts these options. They may appear before or after the
-command and positional operands.
+command and positional operands. Long options require two leading hyphens; a
+listed single-letter shorthand is equivalent.
 
 | Option | Meaning |
 |---|---|
-| `--config <path>` | Explicit configuration file. A missing explicit file is an error. |
+| `-c`, `--config <path>` | Explicit configuration file. A missing explicit file is an error. |
 | `--profile <name>` | Session profile name; overrides `profile` from configuration. |
-| `--json` | Emit the versioned JSON result envelope instead of text. |
+| `-j`, `--json` | Emit the versioned JSON result envelope instead of text. |
 | `--request-timeout <duration>` | Bound for one HTTP exchange; must be positive. |
 | `--judge-timeout <duration>` | Bound for record observation; must be positive. |
 | `--poll-interval <duration>` | Initial record-poll delay; must be positive. |
@@ -234,11 +235,11 @@ a usage error.
 
 | Command | Options and operands |
 |---|---|
-| `login` | `--account <name>`, `--password-env <name>`, `--password-stdin` |
+| `login` | `-a`, `--account <name>`; `--password-env <name>`; `--password-stdin` |
 | `logout` | no command-specific options |
-| `submit` | positional `<pid>` or `--problem <pid>`; exactly one of `--source <file>`, `--code <string>`, `--stdin`; `--lang <id-or-name>`; `--o2`; `--no-wait` |
-| `problem` | positional `<pid>` or `--problem <pid>`; `--raw` |
-| `config init` | `--force` |
+| `submit` | positional `<pid>` or `-p`, `--problem <pid>`; exactly one of `-s`, `--source <file>`, `--code <string>`, `--stdin`; `-l`, `--lang <id-or-name>`; `-o`, `--o2`; `-n`, `--no-wait` |
+| `problem` | positional `<pid>` or `-p`, `--problem <pid>`; `-r`, `--raw` |
+| `config init` | `-f`, `--force` |
 | `config show` | no command-specific options |
 | `config path` | no command-specific options |
 | `help` | optional topic: a command name or `config init|show|path` |

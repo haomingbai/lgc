@@ -1,54 +1,16 @@
 package arguments
 
 import (
-	"flag"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
+
+	"github.com/spf13/pflag"
 )
 
-// commandValueFlags lists every flag that consumes a following value. It is
-// used only to locate the command token when global options precede it.
-var commandValueFlags = map[string]bool{
-	"config":              true,
-	"profile":             true,
-	"request-timeout":     true,
-	"judge-timeout":       true,
-	"poll-interval":       true,
-	"captcha-provider":    true,
-	"captcha-retries":     true,
-	"captcha-command":     true,
-	"captcha-arg":         true,
-	"captcha-endpoint":    true,
-	"captcha-model":       true,
-	"captcha-api-key-env": true,
-	"account":             true,
-	"password-env":        true,
-	"problem":             true,
-	"lang":                true,
-	"source":              true,
-	"code":                true,
-}
-
 var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// stringList accumulates a repeatable flag value.
-type stringList []string
-
-// String implements flag.Value.
-func (values *stringList) String() string {
-	if values == nil {
-		return ""
-	}
-	return strings.Join(*values, ",")
-}
-
-// Set implements flag.Value.
-func (values *stringList) Set(value string) error {
-	*values = append(*values, value)
-	return nil
-}
 
 // commandFlags contains one command line's parsed flag values.
 type commandFlags struct {
@@ -62,7 +24,7 @@ type commandFlags struct {
 	captchaProvider  string
 	captchaRetries   int
 	captchaCommand   string
-	captchaArgs      stringList
+	captchaArgs      []string
 	captchaEndpoint  string
 	captchaModel     string
 	captchaAPIKeyEnv string
@@ -89,34 +51,28 @@ type commandFlags struct {
 
 // newCommandFlagSet builds the flag set for one command. Common flags are
 // accepted by every command; command-specific flags are added by command.
-func newCommandFlagSet(command Command) (*flag.FlagSet, *commandFlags, error) {
+//
+// Options use the GNU style: long options carry two leading hyphens and short
+// options are single letters.
+func newCommandFlagSet(command Command) (*pflag.FlagSet, *commandFlags, error) {
 	values := &commandFlags{}
-	flagSet := flag.NewFlagSet(string(command), flag.ContinueOnError)
+	flagSet := pflag.NewFlagSet(string(command), pflag.ContinueOnError)
 	flagSet.SetOutput(io.Discard)
 	addCommonFlags(flagSet, values)
 
 	switch command {
 	case CommandLogin:
-		flagSet.StringVar(&values.account, "account", "", "account name (default from configuration)")
-		flagSet.StringVar(&values.passwordEnv, "password-env", "", "environment variable holding the password (default LGC_PASSWORD)")
-		flagSet.BoolVar(&values.passwordStdin, "password-stdin", false, "read the password from standard input")
+		addLoginFlags(flagSet, values)
 	case CommandLogout:
 		// Logout has no command-specific options.
 	case CommandSubmit:
-		flagSet.StringVar(&values.problem, "problem", "", "problem ID (alternative to the positional argument)")
-		flagSet.StringVar(&values.language, "lang", "", "language ID or name (default from configuration)")
-		flagSet.StringVar(&values.sourcePath, "source", "", "read source code from a file")
-		flagSet.StringVar(&values.sourceCode, "code", "", "source code supplied as a string")
-		flagSet.BoolVar(&values.sourceStdin, "stdin", false, "read source code from standard input")
-		flagSet.BoolVar(&values.requestO2, "o2", false, "request O2 optimization")
-		flagSet.BoolVar(&values.noWait, "no-wait", false, "do not wait for the judge result")
+		addProblemIDFlag(flagSet, values)
+		addSubmitFlags(flagSet, values)
 	case CommandProblem:
-		flagSet.StringVar(&values.problem, "problem", "", "problem ID (alternative to the positional argument)")
-		flagSet.BoolVar(&values.raw, "raw", false, "emit the problem document as JSON")
-	case CommandConfig:
-		flagSet.BoolVar(&values.force, "force", false, "overwrite an existing configuration file (config init)")
-	case CommandConfigInit:
-		flagSet.BoolVar(&values.force, "force", false, "overwrite an existing configuration file")
+		addProblemIDFlag(flagSet, values)
+		addProblemFlags(flagSet, values)
+	case CommandConfig, CommandConfigInit:
+		addForceFlag(flagSet, values)
 	case CommandConfigShow, CommandConfigPath, CommandHelp, CommandVersion:
 		// These commands accept only common options.
 	default:
@@ -126,126 +82,160 @@ func newCommandFlagSet(command Command) (*flag.FlagSet, *commandFlags, error) {
 	return flagSet, values, nil
 }
 
-func addCommonFlags(flagSet *flag.FlagSet, values *commandFlags) {
-	flagSet.StringVar(&values.configPath, "config", "", "path to the configuration file")
-	flagSet.StringVar(&values.profile, "profile", "", "session profile name (default from configuration)")
-	flagSet.BoolVar(&values.jsonOutput, "json", false, "emit a machine-readable JSON result")
-	flagSet.DurationVar(&values.requestTimeout, "request-timeout", 0, "bound for one HTTP request (default from configuration)")
-	flagSet.DurationVar(&values.judgeTimeout, "judge-timeout", 0, "bound for judge observation (default from configuration)")
-	flagSet.DurationVar(&values.pollInterval, "poll-interval", 0, "initial judge-record poll interval (default from configuration)")
-	flagSet.StringVar(&values.captchaProvider, "captcha-provider", "", "CAPTCHA provider ID (default from configuration)")
-	flagSet.IntVar(&values.captchaRetries, "captcha-retries", 0, "CAPTCHA retry bound (default from configuration)")
-	flagSet.StringVar(&values.captchaCommand, "captcha-command", "", "executable for the command CAPTCHA provider")
-	flagSet.Var(&values.captchaArgs, "captcha-arg", "argument for the command CAPTCHA provider (repeatable; exactly one {image} placeholder)")
-	flagSet.StringVar(&values.captchaEndpoint, "captcha-endpoint", "", "endpoint URL for the multimodal CAPTCHA provider")
-	flagSet.StringVar(&values.captchaModel, "captcha-model", "", "model name for the multimodal CAPTCHA provider")
-	flagSet.StringVar(&values.captchaAPIKeyEnv, "captcha-api-key-env", "", "environment variable holding the multimodal API key")
-	flagSet.BoolVar(&values.captchaThinking, "captcha-thinking", false, "enable model thinking for the multimodal CAPTCHA provider")
-	flagSet.BoolVar(&values.help, "help", false, "show help")
-	flagSet.BoolVar(&values.help, "h", false, "show help")
+// newParserFlagSet builds the union of every command's flags. The complete
+// argument list is parsed with this set so that options may appear before or
+// after the command token; the selected command then decides which of the
+// parsed options are valid.
+func newParserFlagSet() (*pflag.FlagSet, *commandFlags) {
+	values := &commandFlags{}
+	flagSet := pflag.NewFlagSet("lgc", pflag.ContinueOnError)
+	flagSet.SetOutput(io.Discard)
+	addCommonFlags(flagSet, values)
+	addLoginFlags(flagSet, values)
+	addProblemIDFlag(flagSet, values)
+	addSubmitFlags(flagSet, values)
+	addProblemFlags(flagSet, values)
+	addForceFlag(flagSet, values)
+	return flagSet, values
 }
 
-// splitCommand locates the first non-flag token and returns it with the
-// remaining arguments. Global value flags that precede the command are
-// skipped so that options may be supplied before or after it.
-func splitCommand(args []string) (string, []string) {
+func addCommonFlags(flagSet *pflag.FlagSet, values *commandFlags) {
+	flagSet.StringVarP(&values.configPath, "config", "c", "", "path to the configuration file")
+	flagSet.StringVarP(&values.profile, "profile", "", "", "session profile name (default from configuration)")
+	flagSet.BoolVarP(&values.jsonOutput, "json", "j", false, "emit a machine-readable JSON result")
+	flagSet.DurationVarP(&values.requestTimeout, "request-timeout", "", 0, "bound for one HTTP request (default from configuration)")
+	flagSet.DurationVarP(&values.judgeTimeout, "judge-timeout", "", 0, "bound for judge observation (default from configuration)")
+	flagSet.DurationVarP(&values.pollInterval, "poll-interval", "", 0, "initial judge-record poll interval (default from configuration)")
+	flagSet.StringVarP(&values.captchaProvider, "captcha-provider", "", "", "CAPTCHA provider ID (default from configuration)")
+	flagSet.IntVarP(&values.captchaRetries, "captcha-retries", "", 0, "CAPTCHA retry bound (default from configuration)")
+	flagSet.StringVarP(&values.captchaCommand, "captcha-command", "", "", "executable for the command CAPTCHA provider")
+	flagSet.StringArrayVarP(&values.captchaArgs, "captcha-arg", "", nil, "argument for the command CAPTCHA provider (repeatable; exactly one {image} placeholder)")
+	flagSet.StringVarP(&values.captchaEndpoint, "captcha-endpoint", "", "", "endpoint URL for the multimodal CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaModel, "captcha-model", "", "", "model name for the multimodal CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaAPIKeyEnv, "captcha-api-key-env", "", "", "environment variable holding the multimodal API key")
+	flagSet.BoolVarP(&values.captchaThinking, "captcha-thinking", "", false, "enable model thinking for the multimodal CAPTCHA provider")
+	flagSet.BoolVarP(&values.help, "help", "h", false, "show help")
+}
+
+func addLoginFlags(flagSet *pflag.FlagSet, values *commandFlags) {
+	flagSet.StringVarP(&values.account, "account", "a", "", "account name (default from configuration)")
+	flagSet.StringVarP(&values.passwordEnv, "password-env", "", "", "environment variable holding the password (default LGC_PASSWORD)")
+	flagSet.BoolVarP(&values.passwordStdin, "password-stdin", "", false, "read the password from standard input")
+}
+
+func addProblemIDFlag(flagSet *pflag.FlagSet, values *commandFlags) {
+	flagSet.StringVarP(&values.problem, "problem", "p", "", "problem ID (alternative to the positional argument)")
+}
+
+func addSubmitFlags(flagSet *pflag.FlagSet, values *commandFlags) {
+	flagSet.StringVarP(&values.language, "lang", "l", "", "language ID or name (default from configuration)")
+	flagSet.StringVarP(&values.sourcePath, "source", "s", "", "read source code from a file")
+	flagSet.StringVarP(&values.sourceCode, "code", "", "", "source code supplied as a string")
+	flagSet.BoolVarP(&values.sourceStdin, "stdin", "", false, "read source code from standard input")
+	flagSet.BoolVarP(&values.requestO2, "o2", "o", false, "request O2 optimization")
+	flagSet.BoolVarP(&values.noWait, "no-wait", "n", false, "do not wait for the judge result")
+}
+
+func addProblemFlags(flagSet *pflag.FlagSet, values *commandFlags) {
+	flagSet.BoolVarP(&values.raw, "raw", "r", false, "emit the problem document as JSON")
+}
+
+func addForceFlag(flagSet *pflag.FlagSet, values *commandFlags) {
+	flagSet.BoolVarP(&values.force, "force", "f", false, "overwrite an existing configuration file")
+}
+
+// singleDashLongOption reports a single-hyphen token that spells a long
+// option, such as "-json". pflag would otherwise read it as a shorthand
+// cluster, so the reader rejects the token with an explicit hint. Tokens that
+// are values of another option are skipped.
+func singleDashLongOption(flagSet *pflag.FlagSet, args []string) string {
 	for index := 0; index < len(args); index++ {
 		argument := args[index]
-		if argument == "--" {
-			if index+1 < len(args) {
-				return args[index+1], joinArguments(args[:index], args[index+2:])
-			}
-			return "", args[:index]
-		}
-		if argument == "" || argument == "-" || !strings.HasPrefix(argument, "-") {
-			return argument, joinArguments(args[:index], args[index+1:])
-		}
-		name := strings.TrimLeft(argument, "-")
-		if equals := strings.IndexByte(name, '='); equals >= 0 {
-			name = name[:equals]
-			continue
-		}
-		if commandValueFlags[name] {
-			index++
-		}
-	}
-	return "", args
-}
-
-func joinArguments(first, second []string) []string {
-	joined := make([]string, 0, len(first)+len(second))
-	joined = append(joined, first...)
-	joined = append(joined, second...)
-	return joined
-}
-
-// reorderArgs separates flags from positional operands so that options may
-// appear before or after a positional problem ID.
-func reorderArgs(flagSet *flag.FlagSet, args []string) ([]string, []string) {
-	var flags []string
-	var positionals []string
-	for index := 0; index < len(args); index++ {
-		argument := args[index]
-		if argument == "--" {
-			positionals = append(positionals, args[index+1:]...)
-			return flags, positionals
-		}
-		if argument == "" || argument == "-" || !strings.HasPrefix(argument, "-") {
-			positionals = append(positionals, argument)
-			continue
-		}
-		name := strings.TrimLeft(argument, "-")
-		if equals := strings.IndexByte(name, '='); equals >= 0 {
-			flags = append(flags, argument)
-			continue
-		}
-		flags = append(flags, argument)
-		if flagTakesValue(flagSet, name) && index+1 < len(args) {
-			index++
-			flags = append(flags, args[index])
-		}
-	}
-	return flags, positionals
-}
-
-func flagTakesValue(flagSet *flag.FlagSet, name string) bool {
-	defined := flagSet.Lookup(name)
-	if defined == nil {
-		return false
-	}
-	if boolean, ok := defined.Value.(interface{ IsBoolFlag() bool }); ok && boolean.IsBoolFlag() {
-		return false
-	}
-	return true
-}
-
-func setFlagNames(flagSet *flag.FlagSet) map[string]bool {
-	set := make(map[string]bool)
-	flagSet.Visit(func(flagValue *flag.Flag) {
-		set[flagValue.Name] = true
-	})
-	return set
-}
-
-func hasHelpFlag(args []string) bool {
-	for _, argument := range args {
 		if argument == "--" {
 			break
 		}
-		if !strings.HasPrefix(argument, "-") || argument == "-" {
+		if len(argument) < 2 || argument[0] != '-' {
 			continue
 		}
-		name := strings.TrimLeft(argument, "-")
-		value := "true"
+		if strings.HasPrefix(argument, "--") {
+			name := argument[2:]
+			if strings.IndexByte(name, '=') >= 0 {
+				continue
+			}
+			if flagTakesValue(flagSet.Lookup(name)) && index+1 < len(args) {
+				index++
+			}
+			continue
+		}
+		body := argument[1:]
+		name := body
 		if equals := strings.IndexByte(name, '='); equals >= 0 {
-			value = name[equals+1:]
 			name = name[:equals]
 		}
-		if (name == "help" || name == "h") && value != "false" {
-			return true
+		if len(name) > 1 && flagSet.Lookup(name) != nil {
+			return name
+		}
+		if shorthandTakesValue(flagSet, body) && index+1 < len(args) {
+			index++
 		}
 	}
+	return ""
+}
+
+func flagTakesValue(flagValue *pflag.Flag) bool {
+	return flagValue != nil && flagValue.NoOptDefVal == ""
+}
+
+// shorthandTakesValue mirrors pflag's shorthand parsing to decide whether the
+// next argument is consumed as a value.
+func shorthandTakesValue(flagSet *pflag.FlagSet, shorthands string) bool {
+	for len(shorthands) > 0 {
+		flagValue := flagSet.ShorthandLookup(string(shorthands[0]))
+		if flagValue == nil {
+			return false
+		}
+		rest := shorthands[1:]
+		if strings.HasPrefix(rest, "=") {
+			return false
+		}
+		if flagValue.NoOptDefVal == "" {
+			return len(rest) == 0
+		}
+		shorthands = rest
+	}
 	return false
+}
+
+// validateCommandFlags rejects flags that were parsed but do not belong to the
+// selected command.
+func validateCommandFlags(command Command, set map[string]bool) error {
+	flagSet, _, err := newCommandFlagSet(command)
+	if err != nil {
+		return err
+	}
+	allowed := make(map[string]bool)
+	flagSet.VisitAll(func(flagValue *pflag.Flag) {
+		allowed[flagValue.Name] = true
+	})
+	var unknown []string
+	for name := range set {
+		if !allowed[name] {
+			unknown = append(unknown, "--"+name)
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return usageError("%s does not accept %s", command, strings.Join(unknown, ", "))
+	}
+	return nil
+}
+
+func setFlagNames(flagSet *pflag.FlagSet) map[string]bool {
+	set := make(map[string]bool)
+	flagSet.Visit(func(flagValue *pflag.Flag) {
+		set[flagValue.Name] = true
+	})
+	return set
 }
 
 func applyCommonFlags(invocation *Invocation, values *commandFlags, set map[string]bool) error {

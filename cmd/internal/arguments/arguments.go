@@ -117,40 +117,46 @@ func NewReader() *Reader {
 }
 
 // Read converts raw process arguments into one invocation.
+//
+// Options follow the GNU convention: long options use a double hyphen and
+// short options use a single letter. Options may precede or follow the
+// command and its positional operands.
 func (*Reader) Read(args []string) (Invocation, error) {
 	invocation := Invocation{
 		OutputMode: OutputText,
 		Wait:       true,
 	}
 
-	name, rest := splitCommand(args)
-	if name == "" {
-		if hasHelpFlag(args) {
+	flagSet, values := newParserFlagSet()
+	if name := singleDashLongOption(flagSet, args); name != "" {
+		return Invocation{}, usageError("option %q must be written as %q", "-"+name, "--"+name)
+	}
+	if err := flagSet.Parse(args); err != nil {
+		return Invocation{}, usageError("%v", err)
+	}
+	set := setFlagNames(flagSet)
+	positionals := flagSet.Args()
+
+	if len(positionals) == 0 {
+		if values.help {
 			invocation.Command = CommandHelp
 			return invocation, nil
 		}
 		return Invocation{}, usageError("no command specified; run %q for usage", "lgc help")
 	}
 
+	name := positionals[0]
 	command, ok := resolveCommand(name)
 	if !ok {
 		return Invocation{}, usageError("unknown command %q; run %q for usage", name, "lgc help")
 	}
-
-	flagSet, values, err := newCommandFlagSet(command)
-	if err != nil {
+	if err := validateCommandFlags(command, set); err != nil {
 		return Invocation{}, err
 	}
 
-	flagArguments, positionals := reorderArgs(flagSet, rest)
-	if err := flagSet.Parse(flagArguments); err != nil {
-		return Invocation{}, usageError("%s: %v", name, err)
-	}
-	set := setFlagNames(flagSet)
-
 	topic := command
-	if command == CommandConfig && len(positionals) > 0 {
-		if subcommand, ok := configSubcommand(positionals[0]); ok {
+	if command == CommandConfig && len(positionals) > 1 {
+		if subcommand, ok := configSubcommand(positionals[1]); ok {
 			topic = subcommand
 		}
 	}
@@ -168,18 +174,18 @@ func (*Reader) Read(args []string) (Invocation, error) {
 
 	switch command {
 	case CommandConfig:
-		if err := applyConfigCommand(&invocation, values, set, positionals); err != nil {
+		if err := applyConfigCommand(&invocation, values, set, positionals[1:]); err != nil {
 			return Invocation{}, err
 		}
 	case CommandHelp:
-		topic, err := resolveHelpTopic(positionals)
+		topic, err := resolveHelpTopic(positionals[1:])
 		if err != nil {
 			return Invocation{}, err
 		}
 		invocation.Command = CommandHelp
 		invocation.HelpTopic = topic
 	default:
-		if err := applyCommandFlags(&invocation, command, values, set, positionals); err != nil {
+		if err := applyCommandFlags(&invocation, command, values, set, positionals[1:]); err != nil {
 			return Invocation{}, err
 		}
 	}

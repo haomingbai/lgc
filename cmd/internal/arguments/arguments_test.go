@@ -2,6 +2,7 @@ package arguments
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +94,100 @@ func TestReadOptionsBeforeCommand(t *testing.T) {
 	}
 	if invocation.ProblemID != "P1002" {
 		t.Fatalf("problem ID = %q", invocation.ProblemID)
+	}
+}
+
+func TestReadShortOptions(t *testing.T) {
+	invocation := readInvocation(
+		t,
+		"submit",
+		"-p",
+		"P1001",
+		"-l",
+		"C++20",
+		"-s",
+		"main.cpp",
+		"-o",
+		"-n",
+		"-j",
+	)
+
+	if !invocation.ProblemIDSet || invocation.ProblemID != "P1001" {
+		t.Fatalf("problem ID = %q set=%v", invocation.ProblemID, invocation.ProblemIDSet)
+	}
+	if !invocation.LanguageSet || invocation.Language != "C++20" {
+		t.Fatalf("language = %q set=%v", invocation.Language, invocation.LanguageSet)
+	}
+	if !invocation.SourcePathSet || invocation.SourcePath != "main.cpp" {
+		t.Fatalf("source path = %q set=%v", invocation.SourcePath, invocation.SourcePathSet)
+	}
+	if !invocation.RequestO2 || !invocation.RequestO2Set {
+		t.Fatal("-o was not recorded as an O2 request")
+	}
+	if !invocation.WaitSet || invocation.Wait {
+		t.Fatalf("-n wait = %v set=%v", invocation.Wait, invocation.WaitSet)
+	}
+	if invocation.OutputMode != OutputJSON {
+		t.Fatalf("output mode = %q, want json", invocation.OutputMode)
+	}
+}
+
+func TestReadShortOptionsBeforeCommandAndAttachedValue(t *testing.T) {
+	invocation := readInvocation(t, "-j", "problem", "-r", "-pP1002")
+
+	if invocation.Command != CommandProblem {
+		t.Fatalf("command = %q", invocation.Command)
+	}
+	if !invocation.ProblemIDSet || invocation.ProblemID != "P1002" {
+		t.Fatalf("problem ID = %q set=%v", invocation.ProblemID, invocation.ProblemIDSet)
+	}
+	if !invocation.RawProblem || !invocation.RawProblemSet {
+		t.Fatal("-r was not recorded")
+	}
+	if invocation.OutputMode != OutputJSON {
+		t.Fatalf("output mode = %q, want json", invocation.OutputMode)
+	}
+
+	invocation = readInvocation(t, "problem", "-p=P1003")
+	if invocation.ProblemID != "P1003" {
+		t.Fatalf("problem ID = %q", invocation.ProblemID)
+	}
+}
+
+func TestReadRejectsFlagsOutsideSelectedCommand(t *testing.T) {
+	readUsageError(t, "login", "--force")
+	readUsageError(t, "problem", "--lang", "C++20", "P1001")
+	readUsageError(t, "submit", "P1001", "--raw", "--code", "x")
+	// Single-hyphen long names are not supported.
+	err := readUsageError(t, "problem", "-json", "P1001")
+	if !strings.Contains(err.Error(), `must be written as "--json"`) {
+		t.Fatalf("error %v does not suggest the long form", err)
+	}
+	readUsageError(t, "login", "-account", "user")
+	// A value that looks like a single-hyphen long name is not misread.
+	invocation := readInvocation(t, "submit", "P1001", "--code", "-json")
+	if invocation.SourceCode != "-json" {
+		t.Fatalf("source code = %q", invocation.SourceCode)
+	}
+}
+
+func TestHelpTextDocumentsLongAndShortOptions(t *testing.T) {
+	text := HelpText(CommandSubmit)
+	for _, option := range []string{
+		"-c, --config",
+		"-h, --help",
+		"-j, --json",
+		"-l, --lang",
+		"-n, --no-wait",
+		"-o, --o2",
+		"-p, --problem",
+		"-s, --source",
+		"--code",
+		"--stdin",
+	} {
+		if !strings.Contains(text, option) {
+			t.Errorf("submit help does not contain %q", option)
+		}
 	}
 }
 
