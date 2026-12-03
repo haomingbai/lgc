@@ -3,3 +3,6 @@
 
 # Local test coverage output
 coverage.out
+
+# Local binary built by the README quick start
+/lgc

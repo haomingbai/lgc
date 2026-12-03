@@ -23,12 +23,24 @@ func main() {
 	)
 	defer stop()
 
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(runWithStreams(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
+// run executes one command with standard input from the process.
 func run(
 	ctx context.Context,
 	argv []string,
+	stdout io.Writer,
+	stderr io.Writer,
+) int {
+	return runWithStreams(ctx, argv, os.Stdin, stdout, stderr)
+}
+
+// runWithStreams executes the four-stage pipeline with explicit streams.
+func runWithStreams(
+	ctx context.Context,
+	argv []string,
+	stdin io.Reader,
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
@@ -44,18 +56,22 @@ func run(
 		return int(executor.ExitCodeForError(err))
 	}
 
-	registry := resources.NewRegistry()
-	bundle, err := resources.NewGenerator(registry).Generate(
-		ctx,
-		invocation,
-		configurationValue,
-	)
+	registry, err := resources.NewBundledRegistry()
+	if err != nil {
+		fmt.Fprintf(stderr, "lgc: %v\n", err)
+		return int(executor.ExitCodeForError(err))
+	}
+
+	bundle, err := resources.NewGenerator(registry).
+		WithStdin(stdin).
+		Generate(ctx, invocation, configurationValue)
 	if err != nil {
 		fmt.Fprintf(stderr, "lgc: %v\n", err)
 		return int(executor.ExitCodeForError(err))
 	}
 	defer bundle.Close()
 
-	_, exitCode := executor.NewExecutor(stdout).Execute(ctx, bundle)
+	_, exitCode := executor.NewExecutorWithStreams(stdout, stderr, stdin).
+		Execute(ctx, bundle)
 	return int(exitCode)
 }

@@ -18,7 +18,6 @@ var (
 	ErrMalformedUpstream  = errors.New("malformed upstream response")
 	ErrJudgeTimeout       = errors.New("judge timeout")
 	ErrPlugin             = errors.New("plugin failure")
-	ErrNotImplemented     = errors.New("not implemented")
 )
 
 // Error wraps a stable category with safe operation context.

@@ -1,0 +1,195 @@
+package arguments
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/haomingbai/lgc/lib/domain"
+)
+
+func readInvocation(t *testing.T, args ...string) Invocation {
+	t.Helper()
+	invocation, err := NewReader().Read(args)
+	if err != nil {
+		t.Fatalf("Read(%q) returned error: %v", args, err)
+	}
+	return invocation
+}
+
+func readUsageError(t *testing.T, args ...string) error {
+	t.Helper()
+	_, err := NewReader().Read(args)
+	if err == nil {
+		t.Fatalf("Read(%q) unexpectedly succeeded", args)
+	}
+	if !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("Read(%q) error %v does not wrap ErrUsage", args, err)
+	}
+	return err
+}
+
+func TestReadSubmitPositionalAndOptions(t *testing.T) {
+	invocation := readInvocation(
+		t,
+		"submit",
+		"P1001",
+		"--lang",
+		"C++20",
+		"--code",
+		"int main() {}",
+		"--o2",
+	)
+
+	if invocation.Command != CommandSubmit {
+		t.Fatalf("command = %q, want %q", invocation.Command, CommandSubmit)
+	}
+	if !invocation.ProblemIDSet || invocation.ProblemID != "P1001" {
+		t.Fatalf("problem ID = %q set=%v", invocation.ProblemID, invocation.ProblemIDSet)
+	}
+	if !invocation.LanguageSet || invocation.Language != "C++20" {
+		t.Fatalf("language = %q set=%v", invocation.Language, invocation.LanguageSet)
+	}
+	if !invocation.SourceCodeSet || invocation.SourceCode != "int main() {}" {
+		t.Fatalf("source code = %q set=%v", invocation.SourceCode, invocation.SourceCodeSet)
+	}
+	if !invocation.RequestO2 || !invocation.RequestO2Set {
+		t.Fatal("--o2 was not recorded")
+	}
+	if invocation.OutputMode != OutputText {
+		t.Fatalf("output mode = %q, want text", invocation.OutputMode)
+	}
+	if !invocation.Wait {
+		t.Fatal("submit should wait by default")
+	}
+}
+
+func TestReadOptionsBeforeCommand(t *testing.T) {
+	invocation := readInvocation(
+		t,
+		"--json",
+		"--config",
+		"/tmp/config.json",
+		"--request-timeout",
+		"5s",
+		"submit",
+		"--problem",
+		"P1002",
+		"--source",
+		"main.cpp",
+	)
+
+	if invocation.Command != CommandSubmit {
+		t.Fatalf("command = %q", invocation.Command)
+	}
+	if invocation.OutputMode != OutputJSON {
+		t.Fatalf("output mode = %q, want json", invocation.OutputMode)
+	}
+	if !invocation.ConfigPathSet || invocation.ConfigPath != "/tmp/config.json" {
+		t.Fatalf("config path = %q set=%v", invocation.ConfigPath, invocation.ConfigPathSet)
+	}
+	if invocation.RequestTimeout != 5*time.Second || !invocation.RequestTimeoutSet {
+		t.Fatalf("request timeout = %v set=%v", invocation.RequestTimeout, invocation.RequestTimeoutSet)
+	}
+	if invocation.ProblemID != "P1002" {
+		t.Fatalf("problem ID = %q", invocation.ProblemID)
+	}
+}
+
+func TestReadRepeatableCaptchaArguments(t *testing.T) {
+	invocation := readInvocation(
+		t,
+		"login",
+		"--account",
+		"user",
+		"--captcha-arg",
+		"one",
+		"--captcha-arg",
+		"{image}",
+	)
+	if !invocation.CaptchaArgsSet {
+		t.Fatal("captcha arguments were not recorded as set")
+	}
+	if len(invocation.CaptchaArgs) != 2 ||
+		invocation.CaptchaArgs[0] != "one" ||
+		invocation.CaptchaArgs[1] != "{image}" {
+		t.Fatalf("captcha arguments = %v", invocation.CaptchaArgs)
+	}
+}
+
+func TestReadSubmitConflicts(t *testing.T) {
+	readUsageError(t, "submit", "P1001", "--problem", "P1002", "--code", "x")
+	readUsageError(t, "submit", "P1001", "--source", "a.cpp", "--code", "x")
+	readUsageError(t, "submit", "P1001")
+	readUsageError(t, "submit", "--code", "x")
+	readUsageError(t, "submit", "P1001", "--code", "x", "P1002")
+}
+
+func TestReadLoginConflicts(t *testing.T) {
+	readUsageError(t, "login", "--password-env", "LGC_PASSWORD", "--password-stdin")
+	readUsageError(t, "login", "unexpected")
+	readUsageError(t, "login", "--password-env", "not a valid name")
+}
+
+func TestReadProblemCommand(t *testing.T) {
+	invocation := readInvocation(t, "problem", "P1001", "--raw")
+	if invocation.Command != CommandProblem {
+		t.Fatalf("command = %q", invocation.Command)
+	}
+	if !invocation.RawProblem || !invocation.RawProblemSet {
+		t.Fatal("--raw was not recorded")
+	}
+	readUsageError(t, "problem")
+}
+
+func TestReadConfigSubcommands(t *testing.T) {
+	invocation := readInvocation(t, "config", "init", "--force")
+	if invocation.Command != CommandConfigInit {
+		t.Fatalf("command = %q, want %q", invocation.Command, CommandConfigInit)
+	}
+	if !invocation.ConfigForce {
+		t.Fatal("--force was not recorded")
+	}
+	if command := readInvocation(t, "config", "show").Command; command != CommandConfigShow {
+		t.Fatalf("command = %q", command)
+	}
+	if command := readInvocation(t, "config", "path").Command; command != CommandConfigPath {
+		t.Fatalf("command = %q", command)
+	}
+	readUsageError(t, "config")
+	readUsageError(t, "config", "unknown")
+	readUsageError(t, "config", "show", "--force")
+}
+
+func TestReadHelpRequests(t *testing.T) {
+	invocation := readInvocation(t, "help", "submit")
+	if invocation.Command != CommandHelp || invocation.HelpTopic != CommandSubmit {
+		t.Fatalf("help command = %q topic = %q", invocation.Command, invocation.HelpTopic)
+	}
+	invocation = readInvocation(t, "submit", "--help")
+	if invocation.Command != CommandHelp || invocation.HelpTopic != CommandSubmit {
+		t.Fatalf("submit --help command = %q topic = %q", invocation.Command, invocation.HelpTopic)
+	}
+	invocation = readInvocation(t, "config", "init", "--help")
+	if invocation.Command != CommandHelp || invocation.HelpTopic != CommandConfigInit {
+		t.Fatalf("config init --help command = %q topic = %q", invocation.Command, invocation.HelpTopic)
+	}
+	invocation = readInvocation(t, "--help")
+	if invocation.Command != CommandHelp || invocation.HelpTopic != "" {
+		t.Fatalf("--help command = %q topic = %q", invocation.Command, invocation.HelpTopic)
+	}
+	readUsageError(t, "help", "unknown-topic")
+}
+
+func TestReadRejectsUnknownCommand(t *testing.T) {
+	readUsageError(t, "frobnicate")
+	readUsageError(t)
+}
+
+func TestReadDurationValidation(t *testing.T) {
+	readUsageError(t, "login", "--request-timeout", "-1s")
+	readUsageError(t, "login", "--judge-timeout", "0s")
+	readUsageError(t, "login", "--captcha-retries", "-1")
+	// --no-wait is defined only for submit; other commands must reject it.
+	readUsageError(t, "login", "--no-wait")
+}
