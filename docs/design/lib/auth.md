@@ -78,23 +78,33 @@ sequenceDiagram
     C->>S: Login(ctx, credentials)
     S->>H: GET /auth/login
     H-->>S: login HTML, CSRF, cookies
-    S->>H: GET /lg4/captcha?_t=...
-    H-->>S: challenge image and latest cookies
-    S->>P: Solve(login challenge)
-    P-->>S: one-time answer
-    S->>H: POST /do-auth/password
-    H-->>S: user JSON and rotated cookies
-    alt response and cookies valid
+    loop bounded attempts (at most three password POSTs)
+        S->>H: GET /lg4/captcha?_t=...
+        H-->>S: fresh challenge image and latest cookies
+        S->>P: Solve(login challenge)
+        P-->>S: one-time answer
+        S->>H: POST /do-auth/password
+        alt HTTP 200 and both session cookies
+            H-->>S: user JSON and rotated cookies
+        else CaptchaChallengeException or unusable answer
+            H-->>S: fresh challenge required
+        else other rejection
+            H-->>S: authentication error
+        end
+    end
+    alt fully valid
         S->>S: publish independent user and session values
-    else rejected or malformed
-        S->>S: discard challenge state
+        S->>H: best-effort EnsureCSRF
+    else exhausted or rejected
+        S->>S: restore the pre-login cookie jar
         S-->>C: typed authentication error
     end
 ```
 
-The library may fetch `/auth/login-methods` to validate the login method, but
-the captured workflow does not establish that this call is mandatory for every
-password login. Do not add it solely because the browser made it.
+The verified password flow does not require `GET /auth/login-methods`; this
+client does not call it. The captured browser used that endpoint to discover
+the default method, but no evidence establishes it as a mandatory login
+dependency.
 
 The login flow must:
 
@@ -102,9 +112,15 @@ The login flow must:
 2. read the CSRF meta token from HTML rather than substituting a cookie;
 3. retain the latest `C3VK` cookie produced by the challenge flow;
 4. pass only the challenge image, media type, and kind to the solver;
-5. publish user and session state only after the response and required cookies
-   validate;
-6. discard one-time challenge state on failure.
+5. publish user and session state only after HTTP 200, a valid JSON body, and
+   both `_uid` and `__client_id` cookies;
+6. fetch a fresh challenge and retry when the server reports
+   `CaptchaChallengeException`, or when the solver cannot produce a valid
+   answer, bounded to three password POSTs per `Login` call;
+7. return a non-CAPTCHA rejection as `ErrUnauthenticated` rather than replaying
+   credentials;
+8. restore the pre-login cookie jar when the flow does not complete, so a
+   failed attempt cannot destroy an existing usable session.
 
 See the [upstream authentication reference](../../upstream.md#authentication) for
 request and response evidence.
@@ -132,6 +148,12 @@ passes that path as an argument, reads one answer, and deletes the file on all
 exit paths. The multimodal CAPTCHA provider sends the image only to its
 explicitly configured API and extracts one constrained answer. Both hide
 credentials and challenge contents from ordinary output.
+
+No local recognition model is bundled. The command provider runs only a
+user-supplied executable and makes no assumption about its implementation or
+hardware. The multimodal provider performs no local inference: model execution
+happens at its explicitly configured remote endpoint, and the local process
+only encodes the challenge image and parses the response.
 
 Their configuration, request shape, failure behavior, and security boundaries
 are specified in [CAPTCHA Providers](../plugin/captcha.md).
@@ -165,16 +187,21 @@ snapshot shape.
 
 Snapshot rules:
 
-- include a schema version;
-- serialize only the fields required to restore state;
+- include a schema version; the current version is `1`;
+- serialize only the fields required to restore state: optional user
+  (`account`, `locked`) and optional session (`cookies`, `csrf`, `syncToken`);
 - never include passwords or CAPTCHA answers;
 - treat cookies, CSRF, and synchronization values as opaque bytes;
-- reject unsupported versions instead of guessing fields;
-- write through the store atomically and with restrictive permissions;
+- reject unknown fields, trailing data, unsupported versions, more than 512
+  cookie records, and envelopes above 1 MiB;
+- write through the store atomically and with restrictive permissions; on Unix
+  the bundled file store creates a `0700` directory and a `0600` file. On
+  Windows, `os.Chmod` cannot express a full ACL, so the per-user
+  `%LOCALAPPDATA%` profile ACL is the effective boundary;
 - never emit secret values through `%v`, `%+v`, logs, traces, or error text.
 
 The snapshot fields are private. A versioned codec owned by this module converts
-a snapshot to and from an opaque byte envelope. The session-store plugin sees
+a snapshot to and from an opaque JSON envelope. The session-store plugin sees
 only those bytes, so it cannot accidentally depend on the internal layout of
 user or cookie state.
 
@@ -204,11 +231,10 @@ challenge state. Close and logout are idempotent.
 
 ## Errors
 
-- Invalid credential input: a safe local validation error.
-- Login method unavailable: `ErrUnauthenticated` with method context.
-- CAPTCHA provider failure: `ErrCaptchaRequired` wrapping the provider error.
-- Expired challenge: `ErrCaptchaRequired`; obtain a new challenge.
-- Rejected credentials: `ErrUnauthenticated`.
+- Invalid credential input: `ErrUsage`.
+- No solver configured or a solver failure: `ErrCaptchaRequired`.
+- Rejected CAPTCHA answers after the bounded attempts: `ErrCaptchaRequired`.
+- Other login rejection: `ErrUnauthenticated`.
 - Malformed login envelope or missing rotated cookies: `ErrMalformedUpstream`.
 - Missing required state before a request: `ErrUnauthenticated`.
 
@@ -217,11 +243,17 @@ Errors do not contain the account password or CAPTCHA answer.
 ## Tests
 
 - User and session states can exist independently.
-- A successful login publishes both only after required cookies exist.
-- A failed login does not overwrite an existing valid snapshot in `cmd`.
+- A successful login publishes both only after HTTP 200 and both session
+  cookies exist.
+- A wrong login CAPTCHA obtains a fresh challenge and is retried at most three
+  times.
+- A failed login restores the pre-login cookie jar and does not overwrite an
+  existing valid snapshot in `cmd`.
 - CAPTCHA cookies rotate and the latest `C3VK` value survives the flow.
 - A solver receives no credentials or CSRF token.
 - Expiry produces a new-challenge path rather than answer replay.
 - Snapshot copy is immutable and restores without network access.
+- Snapshot decoding rejects unknown fields, trailing data, oversized
+  envelopes, and unsupported versions.
 - Concurrent close, snapshot, and authorized requests are race-free.
 - Error formatting never includes secret values.

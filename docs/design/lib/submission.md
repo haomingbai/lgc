@@ -106,7 +106,9 @@ sequenceDiagram
 
 There is no default language. `RequestO2=false` always produces
 `EnableO2=0`; `RequestO2=true` produces `EnableO2=1` only after the runtime
-snapshot proves support.
+snapshot proves support. The one lookup uses the catalog's numeric-ID, exact
+type/name, and case-insensitive type/name precedence; the builder does not
+parse a language label itself.
 
 Upstream can return HTTP 200 for an unsupported O2 request while the resulting
 record reports `enableO2: false`. The client's runtime capability check remains
@@ -169,6 +171,9 @@ type SubmissionExecutor struct {
 	encoder SubmissionEncoder
 	captcha CaptchaSolver // optional until a challenge is required
 	routes  SubmissionRoutes
+	// MaxCaptchaRetries bounds fresh-challenge retries after the verified
+	// InvalidCaptchaException signal. Zero is treated as one retry.
+	MaxCaptchaRetries int
 }
 
 type SubmissionRoutes struct {
@@ -185,18 +190,20 @@ func (e *SubmissionExecutor) Execute(
 
 Execution:
 
-1. captures the current authorized session headers and CSRF state;
-2. resolves the submitted path from the immutable runtime route snapshot;
-3. encodes the submission without a CAPTCHA;
-4. sends the first POST;
-5. returns a RID on success;
-6. enters the CAPTCHA branch only when HTTP 403 and the verified
+1. verifies that the session is authenticated;
+2. resolves the submission path from the validated route template;
+3. obtains the CSRF token through `EnsureCSRF`;
+4. encodes the submission without a CAPTCHA;
+5. sends the first POST;
+6. returns a RID on HTTP 200 with a usable `rid`;
+7. enters the CAPTCHA branch only when HTTP 403 and the verified
    `InvalidCaptchaException` signal are both present;
-7. fetches a fresh challenge from the runtime submission-captcha route;
-8. asks the selected `CaptchaSolver` for one answer;
-9. re-encodes the same `Submission` with that answer;
-10. sends one retry;
-11. validates and returns the resulting RID.
+8. fetches a fresh challenge from the runtime submission-captcha route;
+9. asks the selected `CaptchaSolver` for one answer and normalizes it;
+10. re-encodes the same `Submission` with that answer;
+11. sends a bounded retry (at most `MaxCaptchaRetries` fresh-challenge retries
+    after the first POST; zero is treated as one);
+12. validates and returns the resulting RID.
 
 ```mermaid
 sequenceDiagram
@@ -213,7 +220,7 @@ sequenceDiagram
     U-->>S: response
     alt success
         S-->>E: RID
-    else verified InvalidCaptchaException
+    else verified InvalidCaptchaException (bounded retries)
         S->>U: GET submission-captcha route
         U-->>S: image and updated cookies
         S-->>E: challenge
@@ -240,13 +247,15 @@ submission route. A route cannot redirect the request to another origin.
 ## Retry safety
 
 The only automatic replay is the verified CAPTCHA branch. It reuses the built
-submission and adds the challenge answer. If that retry also fails, execution
-returns an error.
+submission and adds the challenge answer. Retries are bounded by
+`MaxCaptchaRetries`; a rejected retry returns an error and never starts an
+unbounded answer loop.
 
-No generic HTTP layer may retry a submission POST. A lost success response may
+Transport errors are never retried at this layer. A lost success response may
 already have created a RID, so blind replay can create a duplicate submission.
 If the first response is ambiguous, report the transport failure without
-claiming that no submission occurred.
+claiming that no submission occurred. No generic HTTP layer may retry a
+submission POST.
 
 ## RID handling
 
@@ -283,5 +292,6 @@ Errors never include source text, cookies, CSRF values, or CAPTCHA answers.
 - The executor performs no construction-time checks.
 - Submission and CAPTCHA paths come from one validated runtime route snapshot.
 - CAPTCHA retry reuses the same final `Submission` and adds only the answer.
-- A lost response is not submitted again.
+- CAPTCHA retries stop at the configured bound.
+- A transport failure after a POST is reported, not replayed.
 - A RID survives judge timeout at the application boundary.

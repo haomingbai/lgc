@@ -21,10 +21,20 @@ Claims in this reference use three status labels:
 The original capture demonstrates one successful password-login flow, one
 source-code submission, one pending record read, and one WebSocket record
 update. A later live test exercised the submission CAPTCHA branch and showed
-that a submission does not require a problem-page request.
+that a submission does not require a problem-page request. A verification run
+on 2026-12-04 re-exercised password login with a multimodal CAPTCHA, fetched
+problem JSON anonymously, and submitted a C++20 O2 solution that reached
+Accepted. It also observed the configuration endpoint without a `_version`
+query and both the root-page anti-bot path and anonymous problem content.
 
-Neither evidence source demonstrates an answer-file submission, a contest
-submission, or a provider-specific interactive challenge exchange.
+The 2026-12-04 run is the current evidence baseline. The 2026-10-24 capture and
+2026-10-26 live test remain valid historical evidence; where the newer run
+supersedes an earlier uncertainty, the section says so.
+
+None of these sources demonstrates an answer-file submission, a contest
+submission, or a provider-specific interactive challenge exchange. Pushed
+record updates are deferred in this release: the WebSocket capture remains
+historical evidence, but the client observes judge progress by polling only.
 
 ## Observed request flows
 
@@ -68,21 +78,43 @@ A `302` self-redirect may occur while obtaining a page or challenge. Follow it
 with a cookie jar enabled only when it is present; a redirect is not a universal
 precondition.
 
+### 2026-12-04 verification flow
+
+The current observation set exercised these paths independently:
+
+```text
+GET  /_lfe/config/auth                   -> route, language, and status document
+GET  /problem/<pid>?_contentOnly=1       -> problem JSON, no authentication
+GET  /                                   -> root HTML or a short C3VK anti-bot script
+POST /do-auth/password                   -> 400 CaptchaChallengeException (wrong answer)
+GET  /lg4/captcha                        -> fresh login challenge
+POST /do-auth/password                   -> 200 with rotated session cookies
+POST /fe/api/problem/submit/<pid>        -> 403 InvalidCaptchaException
+GET  /api/verify/captcha                 -> image/jpeg
+POST /fe/api/problem/submit/<pid>        -> 200 with a RID
+GET  /record/<rid>                       -> terminal status 12 (Accepted)
+```
+
+The paths were observed in one verification run but not necessarily in the
+order shown; each row is independently verified. The problem JSON request was
+made without an authenticated session. The submission used C++20 (`lang` `27`)
+with O2 enabled, and its terminal record reported 10/10 accepted test cases.
+
 ## Endpoint index
 
 | Method | Path | Evidence | Data provided by the endpoint |
 |---|---|---|---|
-| `GET` | `/` | Verified | Authenticated HTML and a CSRF meta token |
+| `GET` | `/` | Verified | HTML with a CSRF meta token, or a short C3VK anti-bot script |
 | `GET` | `/auth/login` | Verified | Login HTML and a login CSRF meta token |
 | `GET` | `/auth/login-methods` | Verified | Available login method names and the default method |
 | `GET` | `/lg4/captcha` | Verified | Login CAPTCHA image and rotating challenge cookies |
 | `POST` | `/do-auth/password` | Verified | Authenticated session cookies and login JSON |
 | `GET` | `/_lfe/config/auth` | Verified | Route templates, language IDs, and record-status IDs |
-| `GET` | `/problem/{pid}` | Verified | Problem HTML and optional problem content |
+| `GET` | `/problem/{pid}` | Verified | Problem HTML; JSON statement with `?_contentOnly=1` |
 | `POST` | `/fe/api/problem/submit/{pid}` | Verified | A RID, or a CAPTCHA challenge error |
 | `GET` | `/api/verify/captcha` | Verified | Submission CAPTCHA image and any updated cookies |
 | `GET` | `/record/{rid}` | Verified | Current judge-record snapshot |
-| `GET` | `wss://ws2.luogu.com.cn/ws` | Verified | Asynchronous record updates |
+| `GET` | `wss://ws2.luogu.com.cn/ws` | Verified (historical) | Asynchronous record updates; not used by this release |
 
 ### Minimal data-source map
 
@@ -94,15 +126,15 @@ obtained from Luogu.
 |---|---|---|
 | Problem ID | Caller | Every submission |
 | Authenticated cookies | `POST /do-auth/password` response | Every authenticated request |
-| CSRF token | `GET /` HTML in the live test | Authenticated JSON requests |
+| CSRF token | `GET /` HTML, or its C3VK anti-bot script retry; `GET /auth/login` is the fallback source | Authenticated JSON requests |
 | Language ID | `GET /_lfe/config/auth` response | Resolve the requested language |
 | Source text and O2 choice | Caller | Every submission |
 | First submission result | `POST /fe/api/problem/submit/{pid}` response | Always |
 | Submission CAPTCHA | `GET /api/verify/captcha`, only after a CAPTCHA error | When the POST returns the verified challenge error |
 | RID | Successful submission response | Waiting and record retrieval |
 | Record snapshot | `GET /record/{rid}` | Until a terminal status |
-| Low-latency record updates | WebSocket | Optional; must not replace polling fallback |
-| Problem content | `GET /problem/{pid}` | Only when the caller requests content |
+| Low-latency record updates | Not bundled in this release | Never; polling is the only observation path |
+| Problem content | `GET /problem/{pid}?_contentOnly=1` | Only when the caller requests content |
 
 ### Endpoint parameter sources
 
@@ -114,7 +146,7 @@ request parameters. Protocol constants such as `Host`, `Origin`, and static
 |---|---|---|
 | `GET /` | `Cookie` | Current cookie jar; authenticated `_uid` and `__client_id` come from `POST /do-auth/password` |
 | `GET /auth/login` | `Cookie` | Current cookie jar, including cookies established by preceding site navigation |
-| `GET /_lfe/config/auth` | `_version` query | The HTML/client runtime loaded from a page such as `GET /auth/login`; this endpoint does not return its own `_version` |
+| `GET /_lfe/config/auth` | `_version` query | Optional; the 2026-12-04 request omitted it and received the document. The earlier capture supplied a client-runtime version |
 | `GET /_lfe/config/auth` | `Cookie` | Current cookie jar |
 | `GET /auth/login-methods` | `login` query | Caller-provided account identifier |
 | `GET /auth/login-methods` | `X-CSRF-Token` | The CSRF meta token from `GET /auth/login` |
@@ -124,13 +156,17 @@ request parameters. Protocol constants such as `Host`, `Origin`, and static
 | `GET /lg4/captcha` | `Cookie` | Current cookie jar; preserve cookies set by each challenge response |
 | `GET /lg4/captcha` | `Referer` | `https://www.luogu.com.cn/auth/login` |
 | `POST /do-auth/password` | `username`, `password` | Caller-provided credentials |
-| `POST /do-auth/password` | `captcha` | The image returned by `GET /lg4/captcha`, processed by the CAPTCHA solver |
+| `POST /do-auth/password` | `captcha` | The image returned by `GET /lg4/captcha`, processed by the CAPTCHA solver; an incorrect answer returns HTTP 400 with `CaptchaChallengeException` and requires a fresh challenge |
 | `POST /do-auth/password` | `X-CSRF-Token` | The CSRF meta token from `GET /auth/login` |
 | `POST /do-auth/password` | `C3VK` | The latest `C3VK` cookie from the `GET /lg4/captcha` challenge flow |
 | `POST /do-auth/password` | `_uid`, `__client_id` | The current anonymous cookie jar populated by preceding main-site responses |
 | `POST /do-auth/password` | `Referer` | `https://www.luogu.com.cn/auth/login` |
 | `GET /problem/{pid}` | `pid` | Caller or an existing `Problem` object |
-| `GET /problem/{pid}` | `Cookie` | Authenticated cookie jar from `POST /do-auth/password` |
+| `GET /problem/{pid}?_contentOnly=1` | `_contentOnly` query | Set to `1` to request the problem JSON document |
+| `GET /problem/{pid}?_contentOnly=1` | `X-Lentille-Request` | `content-only` |
+| `GET /problem/{pid}?_contentOnly=1` | `X-Requested-With` | `XMLHttpRequest` |
+| `GET /problem/{pid}?_contentOnly=1` | `Accept` | `application/json, text/plain, */*` |
+| `GET /problem/{pid}` | `Cookie` | Optional; the 2026-12-04 JSON request succeeded anonymously. A saved authenticated jar may also be used |
 | `GET /problem/{pid}` | `Referer` | `https://www.luogu.com.cn/` |
 | `POST /fe/api/problem/submit/{pid}` | `pid` | Caller or the `Problem` object being submitted |
 | `POST /fe/api/problem/submit/{pid}` | `X-CSRF-Token` | Authenticated CSRF meta token from `GET /` |
@@ -149,13 +185,16 @@ request parameters. Protocol constants such as `Host`, `Origin`, and static
 | `GET /record/{rid}` | `X-CSRF-Token` | Authenticated CSRF meta token from `GET /` |
 | `GET /record/{rid}` | `Cookie` | Authenticated cookie jar from `POST /do-auth/password` |
 | `GET /record/{rid}` | `Referer` | `https://www.luogu.com.cn/` in the live test |
-| WebSocket | URL | The captured `wss://ws2.luogu.com.cn/ws` endpoint; runtime discovery is unverified |
-| WebSocket | `Cookie` | Authenticated cookie jar from `POST /do-auth/password` |
-| WebSocket | `Origin` | Static web-client value `https://fecdn.luogu.com.cn` |
+| WebSocket | URL | Historical capture only; no pushed-update provider is bundled in this release |
+| WebSocket | `Cookie` | Historical capture: authenticated cookie jar from `POST /do-auth/password` |
+| WebSocket | `Origin` | Historical capture: static web-client value `https://fecdn.luogu.com.cn` |
 
 The exclusive source of an authenticated CSRF token has not been established.
-The live test proves that the root page works and that the problem page is not
-required.
+The live tests prove that the root page works and that the problem page is not
+required. On 2026-12-04 the root page sometimes returned a short anti-bot
+script instead of HTML; the client parses its `C3VK` value, retries `GET /`
+once, and falls back to `GET /auth/login`. A token read from the login page was
+verified to authorize `GET /api/verify/captcha`.
 
 Response fields are provided by the endpoint documented in the section where
 they appear; they are not obtained from a different Luogu API unless the text
@@ -184,6 +223,12 @@ latest value in the session cookie jar. The live submission CAPTCHA request
 returned the image directly, so a two-request redirect flow is possible but not
 required for every challenge.
 
+`GET /` can answer with a short anti-bot script (about 345 bytes in the
+2026-12-04 observation) instead of the normal HTML. The script sets a `C3VK`
+cookie and reloads the page. The client extracts that value, stores it in the
+jar, and retries `GET /` once. If the retry still has no CSRF metadata, the
+login page is used as an equivalent CSRF source.
+
 ### CSRF
 
 The CSRF token is not a cookie. Read it from an HTML `<meta>` element:
@@ -199,12 +244,15 @@ X-CSRF-Token: <csrf-token>
 ```
 
 The capture uses the login-page token for login-method discovery and password
-login. The live test read a fresh token from `GET /` and used it for submission,
-the submission CAPTCHA request, and record polling without loading the problem
-page.
+login. The live tests read a fresh token from `GET /` and used it for
+submission, the submission CAPTCHA request, and record polling without loading
+the problem page. The 2026-12-04 run verified that a token read from
+`GET /auth/login` also authorizes `GET /api/verify/captcha`.
 
-Refresh the token if it is missing or rejected. Do not fetch a problem page
-solely to obtain one.
+The root page can return the anti-bot script described under Cookies. The
+client follows the one-shot C3VK challenge, retries the root page once, and
+then falls back to `GET /auth/login`. Refresh the token if it is missing or
+rejected. Do not fetch a problem page solely to obtain one.
 
 Do not confuse `X-CSRF-Token` with `syncToken`, `C3VK`, or `__client_id`.
 
@@ -218,14 +266,19 @@ X-Requested-With: XMLHttpRequest
 Origin: https://www.luogu.com.cn
 ```
 
-The captured browser used the current problem page as `Referer`. The live test
-used `https://www.luogu.com.cn/` for direct submission, submission CAPTCHA, and
-record polling. These headers matched the tested client behavior, but no
-evidence establishes that every header is independently required.
+The captured browser used the current problem page as `Referer`. The live
+tests used `https://www.luogu.com.cn/` for direct submission, submission
+CAPTCHA, and record polling. These headers matched the tested client behavior,
+but no evidence establishes that every header is independently required.
+
+The client sends a browser `User-Agent` and
+`Accept-Language: zh-CN,zh;q=0.9,en;q=0.8` on requests. The capture does not
+establish that these values are independently required.
 
 ## `GET /`
 
-**Evidence:** Verified by the controlled live submission test on 2026-10-26.
+**Evidence:** Verified by the controlled live submission test on 2026-10-26 and
+re-observed on 2026-12-04.
 
 ### Request
 
@@ -238,33 +291,39 @@ Cookie: <authenticated-cookie-jar>
 
 ### Response
 
-The observed response was HTTP `200` with HTML containing the CSRF `<meta>`
-element. In the live test, the token was used for direct submission, the
-submission CAPTCHA request, and record polling.
+The response is normally HTTP `200` HTML containing the CSRF `<meta>` element.
+In the live tests, the token was used for direct submission, the submission
+CAPTCHA request, and record polling.
+
+The root page can instead return a short anti-bot script that sets `C3VK` and
+reloads. Follow that script once with the cookie jar, then retry the same page.
+If the page still has no CSRF metadata, use `GET /auth/login` as the fallback
+source.
 
 This endpoint provides an authenticated HTML page and CSRF token. It does not
-provide problem content. The test does not establish that the root page is the
+provide problem content. The tests do not establish that the root page is the
 only source of a usable authenticated CSRF token.
 
 ## Runtime configuration
 
 ## `GET /_lfe/config/auth`
 
-**Evidence:** Verified by the runtime configuration response observed in the
-browser capture on 2026-10-24.
+**Evidence:** Verified by the runtime configuration responses observed in the
+browser capture on 2026-10-24 and again on 2026-12-04.
 
 ### Request
 
 ```http
-GET /_lfe/config/auth?_version=<config-version> HTTP/2
+GET /_lfe/config/auth HTTP/2
 Host: www.luogu.com.cn
 Accept: application/json, text/plain, */*
 X-Requested-With: XMLHttpRequest
 ```
 
-The captured page's client runtime supplied the `_version` value; it is not
-returned by this configuration endpoint. Whether the endpoint works without
-that query parameter is unverified.
+The 2026-10-24 capture included a `_version` query value supplied by the page's
+client runtime. The 2026-12-04 request omitted the query parameter and received
+the configuration document, so `_version` is optional. The endpoint does not
+return its own version value.
 
 ### Response
 
@@ -275,6 +334,9 @@ The response is JSON compressed with gzip. Relevant top-level keys are:
 | `route` | Named endpoint path templates |
 | `CodeLanguage` | Submission-language configuration keyed by numeric ID |
 | `RecordStatus` | Judge-status configuration keyed by numeric ID |
+
+The 2026-12-04 document contained 35 `CodeLanguage` entries, including the
+numeric ID `0` entry named `Invalid`, and 16 `RecordStatus` entries.
 
 Selected verified route values:
 
@@ -294,10 +356,15 @@ Selected verified route values:
 Use the numeric `CodeLanguage.*.id` field as the submission `lang`. Reject
 languages whose `disabled` field is `true`. Do not hard-code the mapping.
 
-Selected language values observed in this configuration:
+The client resolves a requested language in this order: numeric ID, exact
+`type`, exact `name`, case-insensitive `type`, then case-insensitive `name`.
+An ambiguous match at one tier falls through to the next tier.
+
+Selected language values observed in these configurations:
 
 | ID | Name | `canO2` |
 |---:|---|:---:|
+| `0` | Invalid | No |
 | `27` | C++20 | Yes |
 | `34` | C++23 | Yes |
 | `7` | Python 3 | No |
@@ -308,8 +375,11 @@ Selected language values observed in this configuration:
 | `9` | Node.js LTS | No |
 | `5` | Answer file | No |
 
-The complete configuration contained 35 entries, 27 enabled and 8 disabled.
-These counts are observations from the capture, not permanent guarantees.
+The 2026-10-24 configuration contained 35 entries, 27 enabled and 8 disabled;
+the 2026-12-04 document again contained 35 entries including the `Invalid`
+entry with ID `0`. ID `0` is the Invalid sentinel; callers should not treat it
+as a usable submission language. These counts are observations, not permanent
+guarantees.
 
 ### O2 capability
 
@@ -346,6 +416,8 @@ The client-side constraint is therefore stronger than the HTTP contract:
 unknown, disabled, or `canO2: false` languages are rejected before an O2
 submission is sent. The client must not use the server's silent downgrade as a
 capability check or treat the resulting record as proof that O2 was enabled.
+On 2026-12-04, a C++20 submission with `enableO2: 1` reached Accepted with
+10/10 test cases.
 
 ## Authentication
 
@@ -455,7 +527,8 @@ data or depend on a problem page.
 
 ## `POST /do-auth/password`
 
-**Evidence:** Verified by the browser capture on 2026-10-24.
+**Evidence:** Verified by the browser capture on 2026-10-24 and re-exercised on
+2026-12-04.
 
 ### Request
 
@@ -505,19 +578,27 @@ The captured response was HTTP `200` with gzip-compressed JSON:
 ```
 
 The response also set rotated `_uid` and `__client_id` cookies. Treat login as
-successful only when the expected JSON is present and both session cookies are
-stored. The captured `syncToken` was not sent by subsequent problem or
-submission requests.
+successful only when the response is HTTP `200`, the expected JSON is present,
+and both session cookies are stored. The captured `syncToken` was not sent by
+subsequent problem or submission requests.
 
 ### Failure behavior
 
-The error examples and validation order in the pre-review document were not
-present in the capture. Specific exception classes, messages, and HTTP status
-codes are therefore **Unverified**.
+The 2026-12-04 run observed a wrong CAPTCHA answer returning HTTP `400` with a
+JSON body whose `errorType` contained `CaptchaChallengeException`. The client
+treats that identifier as a consumed or incorrect one-time challenge: it
+fetches a fresh `GET /lg4/captcha` image, asks the solver again, and retries the
+password POST with the same credentials. The loop is bounded to three password
+POSTs including the first, so a weak solver cannot spin indefinitely.
 
-On any malformed or error response, discard the current CSRF and CAPTCHA state,
-then restart the login flow if another manual attempt is appropriate. Do not
-retry a consumed CAPTCHA automatically.
+A solver failure or an answer that fails local normalization also obtains a
+fresh challenge while attempts remain. A non-CAPTCHA login error is returned as
+an authentication failure; specific other exception classes and messages remain
+**Unverified**.
+
+On any malformed or terminal error response, discard the current CSRF and
+CAPTCHA state, then restart the login flow if another manual attempt is
+appropriate. Do not retry a consumed CAPTCHA automatically.
 
 ## Problem information and submission
 
@@ -565,15 +646,67 @@ live test obtained a usable CSRF token from `GET /` instead and did not request
 this endpoint.
 
 The captured P1001 HTML also embedded an `acceptLanguages` array in page data.
-Its extraction contract and consistency with other problems are **Inferred**:
-the HTML was observed, but no stable public JSON response was exercised. Treat
-problem-specific language restrictions as optional cached hints and do not
-require a problem-page request for submission.
+Its HTML extraction contract is **Inferred**; the stable path is the
+content-only JSON response below. Treat problem-specific language restrictions
+as optional cached hints and do not require a problem-page request for
+submission.
+
+### `GET /problem/{pid}?_contentOnly=1`
+
+**Evidence:** Verified on 2026-12-04. The request succeeded anonymously.
+
+This is the problem-content source used by the bundled HTTP loader. It returns
+the problem document instead of the HTML page.
+
+#### Request
+
+```http
+GET /problem/<pid>?_contentOnly=1 HTTP/2
+Host: www.luogu.com.cn
+Accept: application/json, text/plain, */*
+X-Requested-With: XMLHttpRequest
+X-Lentille-Request: content-only
+Referer: https://www.luogu.com.cn/
+```
+
+`pid` is an opaque identifier such as `P1001`. No cookie is required for the
+observed anonymous request; a saved authenticated jar may be sent when
+available.
+
+#### Response
+
+The response is HTTP `200` JSON with a Lentille-style envelope. The fields used
+by the client are:
+
+| Path | Meaning |
+|---|---|
+| `status` | Envelope status; `200` on success |
+| `data.problem.pid` | Problem identifier |
+| `data.problem.title` | Problem title |
+| `data.problem.content.name` | Statement title |
+| `data.problem.content.background` | Background section |
+| `data.problem.content.description` | Description section |
+| `data.problem.content.formatI` | Input-format section |
+| `data.problem.content.formatO` | Output-format section |
+| `data.problem.content.hint` | Hint section |
+| `data.problem.samples` | Sample list; the client decodes each entry as an input/output pair |
+| `data.problem.limits.time` | Per-test time limits; the client treats each value as milliseconds |
+| `data.problem.limits.memory` | Per-test memory limits; the client treats each value as kilobytes |
+| `data.problem.acceptLanguages` | Accepted runtime language IDs |
+| `data.problem.difficulty` | Difficulty value |
+| `data.problem.tags` | Tag IDs |
+| `data.problem.totalSubmit` | Total submission count |
+| `data.problem.totalAccepted` | Total accepted count |
+
+A response whose `Content-Type` is HTML, whose body begins with `<`, or whose
+envelope has no usable problem content is rejected instead of being treated as
+an empty statement.
 
 ## `POST /fe/api/problem/submit/{pid}`
 
-**Evidence:** Verified by the browser capture on 2026-10-24, then revalidated by
-a controlled live test on 2026-10-26 without any problem-page request.
+**Evidence:** Verified by the browser capture on 2026-10-24, revalidated by a
+controlled live test on 2026-10-26, and exercised again on 2026-12-04, without
+any problem-page request.
 
 ### Source-code request
 
@@ -635,7 +768,9 @@ Content-Encoding: gzip
 
 `rid` is a numeric record identifier in the captured response. Treat it as an
 opaque identifier when constructing `/record/<rid>`. The submission response
-does not contain the final verdict; judging is asynchronous.
+does not contain the final verdict; judging is asynchronous. The 2026-12-04
+C++20 O2 submission returned a RID and its record subsequently reached status
+`12` (Accepted).
 
 ### Remaining unverified request variants
 
@@ -655,8 +790,8 @@ verified separately in the submission CAPTCHA section.
 
 ## `GET /record/{rid}`
 
-**Evidence:** Verified by the browser capture on 2026-10-24, then revalidated by
-the live submission test on 2026-10-26.
+**Evidence:** Verified by the browser capture on 2026-10-24, revalidated by the
+live submission tests on 2026-10-26 and 2026-12-04.
 
 ### Request
 
@@ -691,20 +826,22 @@ The response was HTTP `200` with gzip-compressed JSON:
   "data": {
     "record": {
       "id": 123456789,
-      "status": 0,
-      "language": 34,
-      "sourceCodeLength": 154,
+      "status": 12,
+      "language": 27,
+      "score": 100,
+      "time": 40,
+      "memory": 1064,
       "detail": {
         "compileResult": {
-          "success": false,
+          "success": true,
           "message": "<compiler-output>",
           "opt2": false
         },
         "judgeResult": {
-          "finishedCaseCount": 0,
-          "status": 0,
-          "time": 0,
-          "memory": 0,
+          "finishedCaseCount": 10,
+          "status": 12,
+          "time": 40,
+          "memory": 1064,
           "score": 0,
           "subtasks": []
         }
@@ -714,14 +851,23 @@ The response was HTTP `200` with gzip-compressed JSON:
 }
 ```
 
+The same envelope is used for a pending record. In the 2026-10-24 capture it
+carried `status: 0` and `compileResult.success: false` even though the final
+verdict had not been decided.
+
 Important distinctions:
 
 - Top-level `status` is the Lentille envelope status.
 - `data.record.status` is the current judge status.
+- Top-level `score`, `time`, and `memory` are record-level aggregates.
 - `data.record.enableO2` is the O2 state associated with this record. It can be
   false even when an unsupported language was submitted with `enableO2: 1`.
 - `data.record.detail.compileResult` contains compilation state and diagnostics.
+  `compileResult.success` is true on a terminal Accepted record.
 - `data.record.detail.judgeResult` contains case progress, score, and subtasks.
+  Its `score`, `time`, or `memory` can be zero even when the corresponding
+  top-level aggregate is populated, so the parser uses the top-level values as
+  a fallback.
 - `data.record.problem.accepted` describes the user/problem relationship and
   is not the verdict for this record.
 
@@ -729,49 +875,59 @@ Do not infer language O2 capability from `compileResult.opt2`. That field was
 false in observed terminal records for Java 21, Rust, and C++20, despite their
 different runtime `canO2` values.
 
-While `data.record.status` is `0`, the record is still waiting. The capture
-shows `compileResult.success: false` even for this pending, non-terminal
-record. Do not classify the record as Compile Error until the overall record
-status is terminal. The live test observed terminal status `12` with
-`compileResult.success: true`.
+While `data.record.status` is `0` or `1`, judging is not complete. The capture
+shows `compileResult.success: false` even for a pending, non-terminal record.
+Do not classify the record as Compile Error until the overall record status is
+terminal. The 2026-10-26 and 2026-12-04 tests observed terminal status `12`
+with `compileResult.success: true`.
 
 Poll with a bounded exponential backoff and stop once `data.record.status` is
-not `0` or `1`. HTTP polling has directly observed `0` and `12`; WebSocket has
-directly observed `2`. Resolve the remaining status names from runtime
+terminal according to runtime status metadata. Statuses `0` (Waiting) and `1`
+(Judging) are non-terminal; every other entry in the 2026-12-04 document was
+terminal. HTTP polling has directly observed `0` and `12`; the historical
+WebSocket capture observed `2`. Resolve status names from runtime
 configuration.
 
 ## Record status configuration
 
-**Evidence:** Verified by the runtime configuration response observed in the
-browser capture on 2026-10-24.
+**Evidence:** Verified by the runtime configuration responses observed in the
+browser capture on 2026-10-24 and again on 2026-12-04.
 
-| ID | Type | Short name | Poll again |
+| ID | Type | Short name | Terminal |
 |---:|---|---|:---:|
-| `-1` | Unshown | N/A | No |
-| `0` | Waiting | Waiting | Yes |
-| `1` | Judging | Judging | Yes |
-| `2` | Compile Error | CE | No |
-| `3` | Output Limit Exceeded | OLE | No |
-| `4` | Memory Limit Exceeded | MLE | No |
-| `5` | Time Limit Exceeded | TLE | No |
-| `6` | Wrong Answer | WA | No |
-| `7` | Runtime Error | RE | No |
-| `11` | Invalid / Unknown Error | UKE | No |
-| `12` | Accepted | AC | No |
-| `14` | Unaccepted | NAC | No |
-| `21` | Hack Success | Hack Success | No |
-| `22` | Hack Failure | Hack Failure | No |
-| `23` | Hack Skipped | Hack Skipped | No |
+| `-1` | Unshown | N/A | Yes |
+| `0` | Waiting | Waiting | No |
+| `1` | Judging | Judging | No |
+| `2` | Compile Error | CE | Yes |
+| `3` | Output Limit Exceeded | OLE | Yes |
+| `4` | Memory Limit Exceeded | MLE | Yes |
+| `5` | Time Limit Exceeded | TLE | Yes |
+| `6` | Wrong Answer | WA | Yes |
+| `7` | Runtime Error | RE | Yes |
+| `11` | Invalid / Unknown Error | UKE | Yes |
+| `12` | Accepted | AC | Yes |
+| `14` | Unaccepted | NAC | Yes |
+| `19` | Skipped | SK | Yes |
+| `21` | Hack Success | Hack Success | Yes |
+| `22` | Hack Failure | Hack Failure | Yes |
+| `23` | Hack Skipped | Hack Skipped | Yes |
 
-The `Poll again` column is **Inferred** from the configuration and the
-single-record behavior. Resolve status names from a fresh
-`GET /_lfe/config/auth` response at runtime.
+The 2026-12-04 document contained these 16 `RecordStatus` entries. Statuses
+`0` and `1` were non-terminal, and every other entry was terminal. The client
+applies that terminality rule while parsing a runtime snapshot and resolves
+status names from a fresh `GET /_lfe/config/auth` response at runtime.
 
-## WebSocket updates
+## WebSocket updates (historical capture; not used in this release)
+
+Pushed record updates are deferred. This release bundles no websocket provider
+and observes judge progress by polling `GET /record/{rid}` only. The following
+capture is retained as evidence for a future provider; it does not describe an
+available client capability.
 
 ## `wss://ws2.luogu.com.cn/ws`
 
-**Evidence:** Verified by the browser capture on 2026-10-24.
+**Evidence:** Verified as browser behavior by the capture on 2026-10-24. It is
+not client behavior in this release.
 
 ### Handshake
 
@@ -805,14 +961,14 @@ above. The captured update changed the record status from waiting (`0`) to
 Compile Error (`2`).
 
 This capture does not define subscription messages, reconnect semantics,
-heartbeats, or delivery guarantees. Use `GET /record/{rid}` as the canonical
-snapshot and polling fallback. On reconnect, poll the record before relying on
-future pushes.
+heartbeats, or delivery guarantees. The first-release client does not implement
+this path. If a future provider is added, `GET /record/{rid}` remains the
+canonical snapshot and must be polled before any pushed update is trusted.
 
 ## Submission CAPTCHA branch
 
-**Status: Verified.** The controlled live test on 2026-10-26 exercised this
-branch for `P1001` without requesting a problem page.
+**Status: Verified.** The controlled live tests on 2026-10-26 and 2026-12-04
+exercised this branch for `P1001` without requesting a problem page.
 
 ### Trigger from `POST /fe/api/problem/submit/{pid}`
 
@@ -871,9 +1027,10 @@ plus a single `captcha` string:
 ```
 
 The live retry returned HTTP `200` with a RID and the record subsequently
-reached Accepted. CAPTCHA answers are single-use. Limit retries and stop when
-the challenge cannot be solved reliably; do not retry an invalid answer in a
-loop.
+reached status `12` (Accepted). CAPTCHA answers are single-use. Limit retries
+and stop when the challenge cannot be solved reliably; do not retry an invalid
+answer in a loop. The 2026-12-04 C++20 O2 run reached Accepted with 10/10 test
+cases on the same branch.
 
 The following details remain **Unverified**:
 
@@ -895,19 +1052,24 @@ HTTP success alone is not enough to prove an API operation succeeded:
 - Check Lentille responses for `template: "error"` and an error envelope status.
 - Stop on malformed or unexpected content and surface a diagnostic.
 
-The HTTP `403` submission error and
-`InvalidCaptchaException` identifier are verified by the live test. Other
-failure envelopes for login, submission, and record retrieval remain
-**Unverified**. Do not match on user-facing error messages. Use only exact
-identifiers that have supporting evidence.
+The HTTP `403` submission error and `InvalidCaptchaException` identifier are
+verified by the live tests. The login `CaptchaChallengeException` identifier is
+verified by the 2026-12-04 run. Other failure envelopes for submission and
+record retrieval remain **Unverified**. Do not match on user-facing error
+messages. Use only exact identifiers that have supporting evidence.
 
 ## Evidence
 
-Evidence comes from three sanitized observation sets:
+Evidence comes from these sanitized observation sets:
 
-- Browser-observed requests and responses from 2026-10-24.
-- A controlled live submission test on 2026-10-26.
+- Browser-observed requests and responses from 2026-10-24, retained as
+  historical evidence.
+- A controlled live submission test on 2026-10-26, retained as historical
+  evidence.
 - Controlled O2 capability probes on 2026-10-26.
+- A live verification run on 2026-12-04 covering password login with a
+  multimodal CAPTCHA, the configuration endpoint without `_version`, anonymous
+  problem JSON, the root-page anti-bot path, and a P1001 C++20 O2 submission.
 
 Raw traffic, decryption material, credentials, and temporary challenge files
 are not part of this documentation.
@@ -930,6 +1092,20 @@ Live-test metadata:
 | Problem-page requests | `0` |
 | Final judge status | `12` (Accepted), 10/10 test cases |
 | Protocol | HTTPS |
+
+2026-12-04 verification metadata:
+
+| Property | Value |
+|---|---|
+| Date | 2026-12-04 (UTC+8) |
+| Login | Password with multimodal CAPTCHA; a wrong answer returned `CaptchaChallengeException` and the flow obtained a fresh challenge |
+| Configuration | `GET /_lfe/config/auth` without `_version`; 35 languages and 16 statuses |
+| Problem content | Anonymous `GET /problem/<pid>?_contentOnly=1` |
+| Problem | `P1001` |
+| Submission | C++20, `lang` `27`, `enableO2` `1` |
+| Final judge status | `12` (Accepted), 10/10 test cases |
+| Problem-page requests | `0` |
+| Observation path | HTTP polling only |
 
 The additional O2 probes used minimal P1001 submissions in Java 21, Python 3,
 Rust, and C++20. The Java 21 record observed with a top-level `enableO2` field

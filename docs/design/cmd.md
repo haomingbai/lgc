@@ -55,30 +55,35 @@ immutable `Invocation`.
 
 The `Invocation` contains the selected command, normalized options, operands,
 and the optional explicit configuration path. It distinguishes an omitted
-configuration path from an explicitly supplied one. Parsing does not open
-files, inspect sessions, prompt for secrets, or perform network access.
+configuration path from an explicitly supplied one. Every option that can also
+appear in configuration records whether the user supplied it explicitly, so
+that the configuration reader can apply command-line values over file values
+selectively. Parsing does not open files, inspect sessions, prompt for secrets,
+or perform network access.
 
-Static outcomes such as help and version output may complete at this stage.
-All other invocations proceed to configuration reading. An argument error is
+Help and version invocations are recognized here. They bypass configuration and
+network work; the executor renders the static text. An argument error is
 reported before any file or network work.
 
 ### Configuration reader
 
 The configuration reader consumes an `Invocation` and returns an immutable
-`Configuration`. It is downstream of the argument reader because the eventual
-user-defined configuration location is a command-line concern.
+`Configuration`. It is downstream of the argument reader because the
+configuration file location is a command-line concern.
 
 The reader selects the explicit path from `Invocation.ConfigPath` when present.
-Otherwise, it applies the default-path policy. It loads and validates
+Otherwise, it uses `os.UserConfigDir()/lgc/config.json`. It loads and validates
 non-secret configuration, including the logical schema and the shape of
 provider selectors. It does not inspect command operands, read source files,
 restore sessions, resolve secret environment references, or construct
-providers. Concrete provider IDs and API compatibility are checked by the
-resource generator against the bundled registry.
+providers. Concrete provider IDs and API compatibility are checked against the
+bundled set during validation and resource generation.
 
 An explicitly selected file that cannot be read or validated is an error. The
-configuration reader must not hide that error by silently falling back to a
-default file.
+configuration reader does not hide that error by silently falling back to a
+default file. A missing default file means built-in defaults. `help` and
+`version` never touch configuration storage. `config init` and `config path`
+resolve the path but do not read an existing file; `config show` does read it.
 
 ### Resource generator
 
@@ -88,13 +93,13 @@ dependencies and normalized command input needed by exactly one executor run.
 
 For the selected command, generation may:
 
-- register bundled providers in an immutable typed registry;
+- receive the immutable typed registry of bundled providers;
 - check selected provider IDs and extension API versions;
 - resolve secret references such as `env:<NAME>` at construction time;
 - open selected process-scoped providers;
 - open the selected session store;
 - create a fresh session for `login`, or load and restore a session for
-  `submit`;
+  `submit` and `problem`;
 - refresh the runtime catalog for `submit`;
 - read non-interactive source input for `submit`;
 - construct the `SubmissionBuilder`, `SubmissionExecutor`, and `JudgeObserver`
@@ -109,13 +114,20 @@ The bundle is owned exclusively by the executor after a successful return. It
 contains no literal password. Secret values resolved for provider construction
 are redacted from diagnostic representations.
 
+`login` opens the selected CAPTCHA provider during generation, so a missing or
+invalid CAPTCHA selection fails before the password prompt. `submit` opens the
+CAPTCHA provider only when one is selected; a submission can proceed without one
+until upstream issues a challenge. `problem` opens a saved session when a
+snapshot exists and otherwise proceeds anonymously.
+
 ### Executor
 
 The executor consumes one `ExecutionResources` bundle and runs one command. It
 prompts for transient credentials only when the selected workflow needs them.
 For `login`, it calls the authentication workflow and saves the returned
-session snapshot. For `submit`, it builds, executes, and observes one
-submission against the prepared snapshot and runtime catalog.
+session snapshot. For `logout`, it deletes the profile snapshot. For `submit`,
+it builds, executes, and observes one submission against the prepared snapshot
+and runtime catalog. For `problem`, it calls the selected loader.
 
 The executor owns the final session save, structured result, diagnostics, exit
 category, cancellation handling, and resource cleanup. It never reparses
@@ -151,9 +163,7 @@ component's implementation package to reach process state.
 only the public contracts and values it implements. No core package imports
 the executable or a concrete provider.
 
-## Proposed package structure
-
-The repository layout is illustrative until implementation starts.
+## Package structure
 
 ```text
 cmd/
@@ -165,60 +175,219 @@ cmd/
     resources/
     executor/
 lib/
-  ...
+  captcha/ config/ domain/ judge/ platform/ port/ problem/ session/ submission/
 plugin/
-  captcha/
-  problem/
-  recordupdate/
-  sessionstore/
+  captcha/command/
+  captcha/multimodal/
+  problem/http/
+  sessionstore/file/
 ```
 
-`cmd/lgc/main.go` contains process setup only. It sets signal cancellation,
-invokes the four pipeline stages, and returns the executor's exit category.
-Command logic lives under `cmd/internal`; it is not exported as library API.
+`cmd/lgc/main.go` contains process setup only. It installs signal cancellation,
+constructs the bundled provider registry, runs the four pipeline stages, and
+returns the executor's exit category. Command logic lives under `cmd/internal`;
+it is not exported as library API.
 
 ## Command surface
 
 | Command | Required input | Optional input | Output |
 |---|---|---|---|
-| `login` | profile, account, hidden password prompt | global `--config <path>` | authenticated session snapshot |
-| `submit` | problem ID, language, source file, saved profile | global `--config <path>`, O2 request, output mode | RID and final or pending judge result |
+| `login` | account, password source, selected CAPTCHA provider, session store | global options | authenticated session snapshot |
+| `logout` | saved profile selection | global options | deleted snapshot (idempotent) |
+| `submit` | problem ID, language, one source input, saved profile | O2 request, wait control, JSON output | RID and final or pending judge result |
+| `problem` | problem ID | saved profile when available, raw/JSON output | problem metadata and statement |
+| `config init` | none | explicit path, `--force` | default JSON configuration |
+| `config show` | loadable configuration (or defaults) | global options | effective non-secret configuration |
+| `config path` | none | explicit path | resolved configuration path |
+| `help` | optional command topic | none | usage text |
+| `version` | none | `--json` | version text or JSON result |
 
-The password is never accepted as a normal command argument. Source input may
-be read from a file or standard input, but it is not echoed. The initial
-commands do not expose problem-content fetching.
+### Global options
+
+Every command accepts these options. They may appear before or after the
+command and positional operands.
+
+| Option | Meaning |
+|---|---|
+| `--config <path>` | Explicit configuration file. A missing explicit file is an error. |
+| `--profile <name>` | Session profile name; overrides `profile` from configuration. |
+| `--json` | Emit the versioned JSON result envelope instead of text. |
+| `--request-timeout <duration>` | Bound for one HTTP exchange; must be positive. |
+| `--judge-timeout <duration>` | Bound for record observation; must be positive. |
+| `--poll-interval <duration>` | Initial record-poll delay; must be positive. |
+| `--captcha-provider <id>` | Select the CAPTCHA provider. |
+| `--captcha-retries <n>` | Fresh submission-challenge retry bound; must not be negative. |
+| `--captcha-command <path>` | Executable for the command CAPTCHA provider. |
+| `--captcha-arg <value>` | Argument for the command provider; repeatable. Exactly one argument must be `{image}`. |
+| `--captcha-endpoint <url>` | Endpoint for the multimodal CAPTCHA provider. |
+| `--captcha-model <name>` | Model name for the multimodal CAPTCHA provider. |
+| `--captcha-api-key-env <name>` | Environment variable name whose value is the multimodal API credential; stored as `env:<name>`. |
+| `--captcha-thinking` | Enable model thinking for the multimodal provider (disabled by default). Enabling it also sets a 4096-token output budget so the reasoning phase can finish and still emit the structured answer. |
+| `-h`, `--help` | Show help, or help for the selected command. |
+
+The CAPTCHA option groups are provider-specific: command options require
+`lgc.captcha.command`, and multimodal options require
+`lgc.captcha.multimodal`. Supplying a group for the other selected provider is
+a usage error.
+
+### Command options
+
+| Command | Options and operands |
+|---|---|
+| `login` | `--account <name>`, `--password-env <name>`, `--password-stdin` |
+| `logout` | no command-specific options |
+| `submit` | positional `<pid>` or `--problem <pid>`; exactly one of `--source <file>`, `--code <string>`, `--stdin`; `--lang <id-or-name>`; `--o2`; `--no-wait` |
+| `problem` | positional `<pid>` or `--problem <pid>`; `--raw` |
+| `config init` | `--force` |
+| `config show` | no command-specific options |
+| `config path` | no command-specific options |
+| `help` | optional topic: a command name or `config init|show|path` |
+| `version` | no command-specific options |
+
+`--force` is rejected for any `config` subcommand other than `init`. A problem
+identifier is limited to letters, digits, `_`, `-`, and `.`; surrounding
+whitespace and other characters are rejected.
+
+### Credential input
+
+The login account comes from `--account` or the `account` configuration field.
+The password is never accepted as an ordinary command-line argument. The
+executor resolves it in this order:
+
+1. `--password-stdin` reads one line from standard input, trims trailing
+   carriage returns and newlines, rejects an empty value or an embedded line
+   break, and bounds the input at 64 KiB.
+2. When `--password-env <name>` is supplied, the named environment variable is
+   read. An unset or empty explicitly named variable is an error.
+3. Otherwise, the `LGC_PASSWORD` environment variable is read when present.
+4. When the default variable is absent and standard input is a terminal, the
+   executor prompts for a hidden password.
+5. Otherwise, the executor reports a usage error.
+
+`--password-env` and `--password-stdin` cannot be combined. The password exists
+only for the login operation and is cleared after use.
+
+### Source input
+
+`submit` requires exactly one source input:
+
+- `--source <file>` reads a file;
+- `--code <string>` supplies the source as an option value;
+- `--stdin` reads standard input.
+
+File and standard-input reads are bounded at 16 MiB. The source is read exactly
+once during resource generation and is never echoed to progress output. Because
+`--code` is an ordinary process argument, `--source` or `--stdin` avoids
+exposing source text in a process listing.
 
 ## Configuration
 
-Configuration is non-secret and separate from session state. The exact file
-format remains an implementation decision; the logical schema is:
+### Path and loading
 
-| Field | Purpose | Default |
+The configuration is one JSON document. `--config <path>` overrides the
+platform default. The platform policy is implemented once in
+[`lib/platform`](../../lib/platform/paths.go) and follows the documented
+conventions:
+
+| Platform | Configuration | Session state |
 |---|---|---|
-| `profile` | Selects separate session state | `default` |
-| `base_url` | Luogu origin | `https://www.luogu.com.cn` |
-| `request_timeout` | Bound for one HTTP exchange | Finite |
-| `judge_timeout` | Bound for terminal observation | Finite |
-| `poll_interval` | Starting record-poll interval | Finite, with backoff |
-| `plugins.captcha` | CAPTCHA provider ID | Required for `login`; used by `submit` when challenged |
-| `plugins.session_store` | Session-store provider ID | Secure local default |
-| `plugins.record_update` | Pushed-update provider ID | Optional; polling works without it |
-| `plugins.problem_loader` | Problem-content provider ID | Unselected |
-| `plugin_config.<id>` | Provider-specific non-secret configuration | Provider-defined |
+| Linux / Unix | `$XDG_CONFIG_HOME/lgc/config.json`, else `~/.config/lgc/config.json` | `$XDG_STATE_HOME/lgc/sessions`, else `~/.local/state/lgc/sessions` |
+| macOS | `~/Library/Application Support/lgc/config.json` | `~/Library/Application Support/lgc/sessions` |
+| Windows | `%AppData%\lgc\config.json` | `%LOCALAPPDATA%\lgc\sessions`, else `%USERPROFILE%\AppData\Local\lgc\sessions` or `%AppData%\lgc\sessions` |
 
-The configuration reader validates this logical schema. The resource generator
-then checks selected provider IDs and API versions against the bundled registry
-and fails before login or submission when selection is ambiguous. Provider
-configuration is passed as plain data. Plugins do not read the main
-configuration file themselves.
+The configuration location is the Go `os.UserConfigDir` convention; state is
+not configuration. Relative `XDG_CONFIG_HOME` and `XDG_STATE_HOME` values are
+invalid and ignored per the XDG Base Directory specification. Windows
+configuration uses roaming AppData, while session snapshots use local AppData.
 
-Secret-bearing provider settings use references such as `env:<NAME>`, not
-literal values. The resource generator resolves a selected provider's
-references at construction time and passes a redacted secret value. It never
-writes resolved secrets back to configuration or includes them in provider
-diagnostics. The first release supports only the `env:` reference scheme; other
-schemes are rejected until a keychain or file-backed resolver has its own
-design.
+- A missing default file is not an error; built-in defaults apply.
+- A missing explicitly selected file is a usage error.
+- Unknown fields anywhere in the top-level document are rejected.
+- Only one JSON value is accepted; trailing data is rejected.
+- Durations use Go syntax such as `"30s"` or `"3m"` and must be positive.
+- `config init` writes a new file with mode `0600` and creates its parent
+  directories with mode `0700` on Unix. It refuses to overwrite without
+  `--force`. On Windows the per-user AppData profile ACL is the effective
+  boundary because `os.Chmod` has limited semantics there.
+
+### Schema
+
+| Field | Type | Default | Purpose |
+|---|---|---|---|
+| `profile` | string | `default` | Selects separate session state; must match `[A-Za-z0-9._-]{1,64}`. |
+| `base_url` | string | `https://www.luogu.com.cn` | Luogu origin. Plain HTTP is allowed only for localhost test servers. Credentials, query strings, and fragments are rejected. |
+| `account` | string | unset | Default login account. |
+| `request_timeout` | duration | `30s` | Bound for one HTTP exchange. |
+| `judge_timeout` | duration | `180s` | Bound for terminal observation. |
+| `poll_interval` | duration | `1s` | Initial record-poll delay; polling backs off with jitter. |
+| `captcha_retries` | integer | `2` | Fresh submission-challenge retry bound; must not be negative. |
+| `session_dir` | string | unset | Session snapshot directory. When unset, the platform state directory is used: `XDG_STATE_HOME/lgc/sessions` or `~/.local/state/lgc/sessions` on Linux, `~/Library/Application Support/lgc/sessions` on macOS, and `%LOCALAPPDATA%\lgc\sessions` on Windows. |
+| `language` | string | unset | Default language ID or name for `submit`. |
+| `plugins.captcha` | string | `lgc.captcha.multimodal` | Selected CAPTCHA provider. |
+| `plugins.session_store` | string | `lgc.sessionstore.file` | Selected session store. |
+| `plugins.record_update` | string | unset | Must be empty in this build; non-empty values are rejected because pushed updates are deferred. |
+| `plugins.problem_loader` | string | `lgc.problem.http` | Selected problem-content loader. |
+| `plugin_config.<id>` | object | provider defaults | Provider-scoped non-secret configuration. Unknown provider IDs are rejected, and the selected provider's decoder rejects unknown fields. |
+
+A minimal user-authored document can select the providers and language
+explicitly:
+
+```json
+{
+  "profile": "default",
+  "account": "<account>",
+  "language": "C++20",
+  "plugins": {
+    "captcha": "lgc.captcha.multimodal",
+    "session_store": "lgc.sessionstore.file",
+    "record_update": "",
+    "problem_loader": "lgc.problem.http"
+  },
+  "plugin_config": {
+    "lgc.captcha.multimodal": {
+      "endpoint": "https://<model-endpoint>/v1/chat/completions",
+      "model": "<model-name>",
+      "api_key_ref": "env:<API_KEY_VARIABLE>",
+      "timeout": "60s"
+    }
+  }
+}
+```
+
+The generated default configuration includes defaults for the multimodal
+CAPTCHA provider, the file store, and the HTTP problem loader. The
+external-command CAPTCHA provider has no default program and must be configured
+explicitly. Provider-specific fields are documented in the
+[CAPTCHA](plugin/captcha.md), [problem-loader](lib/problem.md), and plugin
+documents.
+
+### Precedence
+
+Precedence is explicit and uniform:
+
+1. An explicitly set command-line option wins.
+2. Otherwise, the value from the configuration file applies.
+3. Otherwise, the built-in default applies.
+
+The argument reader records whether each option was set, so a deliberately
+empty result is distinguishable from an omitted option. A partial
+`plugin_config.<id>` object is merged field by field over the built-in defaults
+for that provider rather than replacing the whole default object.
+
+### Secrets and provider configuration
+
+A secret is never stored literally in configuration. The supported reference
+form is `env:<NAME>`.
+
+- `plugin_config.<id>.api_key` is rejected in a configuration file. The host
+  injects a transient `api_key` only after resolving `api_key_ref`.
+- The resource generator resolves the selected CAPTCHA provider's references
+  when it opens that provider. A missing, empty, or invalid referenced variable
+  fails before network work with the plugin error category.
+- Resolved secrets are never written back to configuration. `config show`
+  removes any `api_key` field and does not resolve `env:` references.
+- Provider configuration is plain data. Providers do not read the main
+  configuration file or scan the process environment for unrelated secrets.
 
 ## Startup order
 
@@ -235,12 +404,12 @@ flowchart TD
 ```
 
 Provider registries are immutable after selection. Session-bound factories,
-such as record updates or problem loading, open only after the session they use
-has been created. Services with operation-scoped state are closed at the end of
-that operation, and process-scoped providers are closed at exit. Cleanup runs
-even when command execution fails. A failed resource generator closes only the
-resources it successfully created; a bundle returned to the executor is owned
-by the executor.
+such as problem loading, open only after the session they use has been created.
+Services with operation-scoped state are closed at the end of that operation,
+and process-scoped providers are closed at exit. Cleanup runs even when command
+execution fails. A failed resource generator closes only the resources it
+successfully created; a bundle returned to the executor is owned by the
+executor.
 
 ## Common application pipeline
 
@@ -254,7 +423,7 @@ by the executor.
 
 Progress information goes to standard error. A structured result goes to
 standard output. Errors may be shown as diagnostics, but secrets and source
-text are redacted.
+text are redacted. Exactly one writer produces the structured result.
 
 ## `login`
 
@@ -275,21 +444,32 @@ sequenceDiagram
     P-->>G: validated provider instances
     G->>S: create session with CAPTCHA provider
     G-->>E: ExecutionResources
-    E->>E: prompt for transient password
+    E->>E: resolve account and transient password
     E->>S: Login(ctx, credentials)
-    S-->>E: UserInfo and SessionInfo
+    S-->>E: authenticated state
     E->>S: Snapshot()
-    S-->>E: opaque session snapshot
-    E->>E: encode snapshot envelope
+    S-->>E: opaque versioned snapshot
     E->>T: Save(profile, envelope)
     E->>O: write login result
     E->>E: close ExecutionResources
 ```
 
-The password exists only for the login operation. `cmd` does not retain it in
-configuration, logs, or results. A successful login saves the returned
-snapshot atomically. A failed login reports the failure without claiming that
-the previous snapshot was replaced.
+The library login performs at most three password submissions for one call.
+Each attempt fetches a fresh single-use image challenge, asks the selected
+solver for one answer, and posts the credentials. A solver failure, invalid
+answer, or upstream CAPTCHA rejection consumes another attempt while attempts
+remain. A non-CAPTCHA rejection is an authentication failure.
+
+A successful login saves the versioned session snapshot atomically. The
+snapshot is secret state, not configuration: the file store uses owner-only
+permissions and replacement by rename. A failed login does not replace an
+existing snapshot.
+
+## `logout`
+
+`logout` opens the session store and deletes the snapshot for the selected
+profile. Deleting an absent snapshot succeeds. The command performs no network
+work and does not require a saved session.
 
 ## `submit`
 
@@ -312,10 +492,10 @@ sequenceDiagram
     G->>T: Load(profile)
     T-->>G: session envelope
     G->>G: decode and validate snapshot
+    G->>G: read source exactly once
     G->>S: Restore(snapshot, provider dependencies)
-    G->>R: Refresh(session)
-    R-->>G: language, status,<br/>and route snapshots
-    G->>G: read source and normalize command input
+    G->>R: Refresh(ctx, session)
+    R-->>G: routes, languages, and statuses
     G->>B: construct with runtime snapshot
     G->>X: construct with runtime routes
     G->>J: construct with record route
@@ -326,28 +506,107 @@ sequenceDiagram
     X-->>E: SubmissionReceipt
     E->>J: Observe(session, receipt.RID)
     J-->>E: terminal or pending JudgeRecord
-    E->>E: encode updated session envelope
+    E->>E: encode updated session snapshot
     E->>T: Save(profile, envelope)
     E->>O: write submit result
     E->>E: close ExecutionResources
 ```
 
-The resource generator performs these boundary translations without rechecking
-what the library already established:
+A submit run requires a saved snapshot for the selected profile. The resource
+generator fails with an unauthenticated error when none exists. It then:
 
-- source file contents become a string;
-- the command-line O2 flag becomes a boolean request;
-- the problem ID becomes a `Problem` with absent content;
-- the selected language name or ID becomes `SubmissionInput.RequestedLanguage`;
+- reads the source input once and keeps it out of progress output;
+- opens the CAPTCHA provider if one is selected;
+- restores the session without network I/O;
+- refreshes `GET /_lfe/config/auth` through the restored session;
+- constructs the submission builder, executor, and judge observer from one
+  coherent runtime snapshot.
 
-The executor converts the final record into a stable result object.
+The builder resolves the language from `--lang` or the `language`
+configuration field, rejects an unknown or disabled language, checks O2
+capability, trims the source once, and produces the final submission. The
+executor posts it to the runtime `api.problem.submit` route, falling back to the
+verified `/fe/api/problem/submit/{pid}` template.
 
-The command never calls `ProblemLoader`, requests a problem page, or repeats the
-language and O2 checks after `SubmissionBuilder.Build`.
+Submission behavior:
+
+- HTTP 200 must contain a non-zero record ID. A malformed response is an
+  upstream failure.
+- HTTP 401 is an authentication failure.
+- HTTP 403 is treated as a CAPTCHA challenge only when the body carries the
+  `InvalidCaptchaException` signal. The executor fetches a fresh image from the
+  runtime `api.verify.captcha` route, solves it, and replays the same final
+  submission with the answer attached.
+- Transport failures are never retried after the POST, because a lost success
+  response may already have created a record. The CAPTCHA branch is the only
+  automatic replay.
+- `captcha_retries` bounds fresh-challenge attempts. The executor treats a value
+  below one as one retry, so the default of `2` permits two retries after the
+  first rejection.
+
+By default the executor polls `GET /record/{id}` (or the runtime `record.show`
+template) until a terminal status or `judge_timeout`. The first read is
+immediate; later reads use bounded exponential backoff with jitter. A `403`
+record response triggers at most one request-authentication refresh and one
+replay of the idempotent GET. Authentication and malformed-record failures stop
+observation; other record-read failures are retried until the deadline.
+
+`--no-wait` returns immediately after the submission is accepted, with
+`waiting: true` when an observer exists. The executor saves the session on the
+success path, on the no-wait path, and even when submission execution fails,
+because session state may rotate during the exchange. A save failure is
+reported as a warning and does not change the command result.
+
+A judge timeout is a partial success. The result has `ok: false`, category
+`judge_timeout`, and data that still contains `submit_accepted: true` and the
+accepted RID. The submission is never relabeled as rejected.
+
+## `problem`
+
+`problem` loads one problem statement through the selected problem loader
+(`lgc.problem.http` by default). When the session store contains a snapshot for
+the selected profile, the loader uses the restored session; when the snapshot is
+absent, the command proceeds anonymously. A corrupt snapshot is an error rather
+than a silent anonymous fallback.
+
+The bundled loader requests `GET /problem/{pid}?_contentOnly=1`, parses the
+JSON envelope, and returns metadata, samples, limits, accepted languages, and
+statement sections. It rejects HTML responses, missing problem data, and
+statements with no content.
+
+- `--json` emits the versioned result envelope containing the parsed problem.
+- `--raw` also selects JSON output. It emits the parsed problem document, not
+  the unparsed upstream response body; for the bundled loader it produces the
+  same result envelope as `--json`.
+- Without either flag, the command prints a human-readable summary and
+  statement.
+
+## `config`, `help`, and `version`
+
+- `config init` writes the built-in defaults to the resolved path. An existing
+  file is not overwritten unless `--force` is supplied. The command does not
+  read the existing file first.
+- `config show` loads and validates configuration, applies explicit
+  command-line overrides, resolves the session directory, merges provider
+  defaults, and prints the effective non-secret document as JSON. It removes any
+  transient `api_key` field and leaves `env:` references unresolved. In text
+  mode it prints the JSON document; with `--json` it is wrapped in the normal
+  result envelope.
+- `config path` prints the resolved path without reading or creating a file.
+- `help` prints the general usage text or the help for one command. Help text
+  is generated from the same option definitions the reader uses.
+- `version` prints the release version (`0.2.0-dev`). With `--json` it emits the
+  result envelope.
+
+Basic input validation happens during argument parsing. Configuration shape,
+provider selection, provider configuration, and duration validation happen
+before resource generation. Provider construction and secret resolution happen
+during resource generation. No command repeats these checks in the executor.
 
 ## Result contract
 
-The machine-readable result should have a versioned envelope. Example:
+Every command can emit a versioned JSON envelope. A successful submission
+result looks like:
 
 ```json
 {
@@ -356,72 +615,124 @@ The machine-readable result should have a versioned envelope. Example:
   "ok": true,
   "data": {
     "problem_id": "<pid>",
-    "rid": "<redacted-rid>",
+    "rid": "<rid>",
+    "submit_accepted": true,
     "language_id": 27,
     "o2_requested": true,
     "o2_effective": true,
     "status": 12,
-    "terminal": true,
     "verdict": "Accepted",
-    "score": 100
+    "terminal": true,
+    "compile_success": true,
+    "score": 100,
+    "time_ms": 12,
+    "memory_kb": 3456,
+    "finished_case_count": 10
   }
 }
 ```
 
-The schema may omit unknown or unavailable safe fields. `o2_effective` comes
-from the returned record, not from the request. A judge timeout is a partial
-success: the result has `ok: false`, an error category such as `judge_timeout`,
-and safe `data` containing `submit_accepted: true` and the accepted RID. It
-must not discard the RID or relabel the submission itself as rejected.
+Fields marked `omitempty` in the implementation are omitted when zero, false,
+or empty. `status`, `terminal`, `submit_accepted`, `o2_requested`, and
+`problem_id` are always present for a submission result. With `--no-wait`, the
+data carries the RID and `waiting: true` while `o2_effective`, `status`, and
+`terminal` remain at their zero values.
+
+An error result keeps safe data and adds a category:
+
+```json
+{
+  "schema_version": 1,
+  "command": "submit",
+  "ok": false,
+  "data": {
+    "problem_id": "<pid>",
+    "rid": "<rid>",
+    "submit_accepted": true,
+    "language_id": 27,
+    "o2_requested": true,
+    "o2_effective": true,
+    "status": 0,
+    "terminal": false
+  },
+  "error": {
+    "category": "judge_timeout",
+    "message": "observe judge record: judge timeout"
+  }
+}
+```
+
+The stable error categories are `usage`, `unauthenticated`, `plugin`,
+`captcha_required`, `invalid_language`, `o2_unsupported`,
+`submission_rejected`, `malformed_upstream`, `judge_timeout`, `canceled`,
+`deadline_exceeded`, and `internal`.
+
+An error raised before the executor (during argument parsing, configuration
+reading, or resource generation) is reported as a diagnostic on standard error
+and uses the same exit mapping, but it does not produce a JSON envelope.
 
 ## Exit status
-
-The proposed categories are:
 
 | Code | Meaning |
 |---:|---|
 | `0` | Command completed its requested operation |
-| `1` | Unexpected internal failure |
+| `1` | Unexpected internal failure, including an unclassified cancellation |
 | `2` | Invalid command line or configuration |
-| `3` | Authentication, session, or plugin selection failure |
-| `4` | Submission was not accepted or its response was malformed |
-| `5` | Submission succeeded but observation timed out |
+| `3` | Authentication, session, or plugin/CAPTCHA selection failure |
+| `4` | Submission was not accepted, or an upstream response was invalid |
+| `5` | Submission succeeded but observation timed out; the RID is preserved |
 
-An exact mapping can be finalized with the command API, but categories must
-remain stable enough for scripts to distinguish usage, authentication,
-submission, and observation failures.
+The mapping is implemented by stable error category:
+
+- `ErrUsage` maps to `2`;
+- `ErrUnauthenticated`, `ErrPlugin`, and `ErrCaptchaRequired` map to `3`;
+- `ErrSubmissionRejected`, `ErrMalformedUpstream`, `ErrInvalidLanguage`, and
+  `ErrO2Unsupported` map to `4`;
+- `ErrJudgeTimeout` maps to `5`;
+- every other error maps to `1`.
 
 ## Security and lifecycle
 
-- Credentials and CAPTCHA answers are transient and never serialized.
-- CAPTCHA provider configuration selects exactly one strategy; there is no
-  implicit fallback between a local program and an external model.
-- Session snapshots are secret state, not configuration. The selected store
-  writes them atomically with restrictive permissions.
-- The command does not print cookies, CSRF tokens, CAPTCHA answers, source
-  text, or full upstream error bodies.
+- Credentials and CAPTCHA answers are transient and never serialized. The
+  password is never accepted in `os.Args`, never written to configuration, and
+  never included in output or errors.
+- Exactly one CAPTCHA provider is selected; there is no implicit fallback
+  between the external-command provider and the remote multimodal provider.
+- Session snapshots are secret state, not configuration. The file store writes
+  them atomically with owner-only permissions and treats the envelope as opaque
+  bytes.
+- The command does not print passwords, session state, request-authentication
+  metadata, CAPTCHA answers, source text, or full upstream error bodies.
 - Context cancellation propagates to every network and provider operation.
-- Sessions and selected providers close on all exit paths.
-- A process receives one write path for structured output, preventing two
-  producers from interleaving results.
+  Selected providers and sessions close on all exit paths, and the bundle's
+  close operation is idempotent.
 - Secret references are resolved only while generating selected resources and
   never appear in the resolved configuration model.
+- `plugins.record_update` must be empty. Polling is the only observation path;
+  pushed record updates are deferred.
+- No CAPTCHA recognition model is bundled. The command provider runs only a
+  user-supplied executable; the multimodal provider performs a remote API call.
+  Neither path assumes local GPU hardware.
 
 ## Tests
 
-- `login` persists only the explicit snapshot and never the password.
-- `submit` restores a snapshot and never requests the problem page.
-- the argument reader rejects missing required values before file or network
-  access;
-- the configuration reader uses an explicit path from the invocation and does
-  not fall back when that file is invalid;
-- provider resolution and configuration parsing remain in their respective
-  components;
-- resource generation closes every partially opened resource on failure;
-- the executor never reparses arguments, rereads configuration, or selects a
-  provider;
-- provider selection fails deterministically for unknown, duplicate, or
-  incompatible providers;
-- timeout after a successful POST preserves and reports the RID;
-- cancellation releases resources and emits no duplicate result;
-- secrets do not appear in either output stream.
+Package-level tests cover the command pipeline:
+
+- the argument reader accepts options before or after the command, enforces the
+  one-source rule, validates required operands, and rejects conflicting login
+  input;
+- the configuration reader applies defaults, rejects unknown fields and
+  literal `api_key` values, merges partial provider configuration, and honors
+  command-line precedence;
+- resource generation validates provider registration, reads source once, and
+  requires a saved session for `submit`;
+- the executor renders help, version, configuration, and error results and maps
+  error categories to stable exit codes;
+- provider tests cover command CAPTCHA process isolation, multimodal request
+  shape and retries, session-store atomicity, and problem parsing;
+- library tests cover answer normalization, snapshot encoding, runtime catalog
+  parsing, submission construction, and judge reduction/polling.
+
+The `tests/unit/functional` and `tests/unit/regression` suites currently
+provide the category harness but contain no cases. See
+[tests/unit/README.md](../../tests/unit/README.md).

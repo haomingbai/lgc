@@ -14,10 +14,11 @@ policy, or provider selection.
 `LuoguSession` owns:
 
 - one `http.Client`;
-- one reusable `http.Transport`;
-- one cookie jar scoped to the Luogu site;
-- authenticated state and current CSRF token;
-- the base URL and request timeout defaults.
+- one reusable `http.Transport` that attempts HTTP/2;
+- one custom cookie jar scoped to the Luogu origin;
+- authenticated state and the cached CSRF token;
+- the base URL, browser `User-Agent`, `Accept-Language`, and request timeout
+  defaults.
 
 ```mermaid
 flowchart LR
@@ -37,16 +38,19 @@ rules.
 
 Each operation follows the same pipeline:
 
-1. Check that the session has the state required by the operation.
+1. Validate that the path is a root-relative, same-origin path.
 2. Build a request from the base URL and a verified route.
-3. attach its own `context.Context`;
-4. let the client attach applicable cookies;
-5. add protocol headers and the current CSRF token when required;
-6. send through the shared client;
-7. follow only supported redirects with the same cookie jar;
-8. bound and decode the response body;
-9. drain and close the body;
-10. classify the result without exposing a secret-bearing body.
+3. Attach its own `context.Context`, bounded by the configured request timeout
+   while preserving an earlier caller deadline.
+4. Let the jar attach applicable cookies; reject a caller-supplied `Cookie`
+   header rather than letting it bypass the jar.
+5. Add the browser `User-Agent` and `Accept-Language` when the caller has not
+   supplied them.
+6. Send through the shared client.
+7. Follow at most ten same-origin redirects with the same cookie jar.
+8. Read at most 8 MiB and return the status, headers, and body to the caller.
+9. Close the body and classify transport failures without exposing a
+   secret-bearing body.
 
 Requests must not carry a manually reconstructed `Cookie` header while the jar
 is also enabled. Header assembly belongs to one helper so core workflows do
@@ -58,17 +62,21 @@ There is one cookie jar for `www.luogu.com.cn`.
 
 - Preserve cookies returned by login, challenge, redirect, and submission
   responses.
-- Reject a cookie update that cannot be applied before declaring success.
-- Keep `C3VK` updates from each challenge response.
+- Reject login success when either rotated session cookie is absent.
+- Keep `C3VK` updates from each challenge response and from the root-page
+  anti-bot script.
 - Read the current CSRF token from HTML metadata, not from a cookie.
-- Send `X-CSRF-Token` only where the upstream reference records it.
-- Refresh from `GET /` when the token is missing or rejected.
+- `EnsureCSRF` tries `GET /` first. If the response is the short anti-bot
+  script, it stores the script's `C3VK` value, retries `GET /` once, and then
+  falls back to `GET /auth/login`.
+- Callers set `X-CSRF-Token`; the transport does not inject it implicitly.
 - Never fetch a problem page solely to obtain CSRF state.
 
-The CSRF cache is protected by the session's synchronization. A 403 token
-failure may trigger at most one token refresh and one replay for an idempotent
-request. Submission replay follows the stricter rule in
-[submission.md](submission.md).
+The CSRF cache is protected by the session's synchronization. A feature may
+refresh the token and replay an idempotent request at most once; the judge
+record GET uses this rule. Submission replay follows the stricter CAPTCHA rule
+in [submission.md](submission.md); a submission POST is never replayed merely
+because of a 403.
 
 ## Redirects
 
@@ -76,9 +84,8 @@ A `302` self-redirect may occur while obtaining a page or challenge. The client
 follows it with the cookie jar only when it is present. A redirect is not a
 universal precondition, so code does not add an arbitrary preliminary request.
 
-Redirect behavior is restricted to the configured Luogu origin and a small set
-of expected HTTPS methods. Authentication headers or tokens must not be
-forwarded to an unrelated origin.
+Redirect behavior is restricted to the configured Luogu origin. Authentication
+headers or tokens must not be forwarded to an unrelated origin.
 
 ## Connection reuse
 
@@ -116,7 +123,7 @@ verification-policy behavior is configuration, not plugin code.
 ## Timeouts and cancellation
 
 - Every public network method accepts `context.Context`.
-- The session derives a finite per-request deadline and preserves an earlier
+- The default request timeout is 30 seconds; the session preserves an earlier
   deadline supplied by the caller.
 - Judge observation may outlive one request while each poll remains bounded.
 - Body reads happen inside the operation deadline.
@@ -126,16 +133,20 @@ Code never uses a background context for a user-triggered operation.
 
 ## Error classification
 
-| Condition | Category |
+| Condition | Result |
 |---|---|
-| Missing user/session state | `ErrUnauthenticated` |
-| Login/session rejection | `ErrUnauthenticated` |
+| Invalid or cross-origin request path | `ErrUsage` or `ErrMalformedUpstream` |
+| Cross-origin redirect or more than ten redirects | `ErrMalformedUpstream` |
+| Response body exceeds 8 MiB | `ErrMalformedUpstream` |
 | Context cancellation | The caller's `context.Canceled` |
 | Deadline elapsed | The caller's or derived `context.DeadlineExceeded` |
-| Expected JSON envelope invalid | `ErrMalformedUpstream` |
-| Unexpected redirect or origin | `ErrMalformedUpstream` |
 | Transport/TLS failure | A wrapped transport error |
-| Unverified 5xx response | A retryable transport/upstream category |
+| Any HTTP status, including 4xx and 5xx | Returned unchanged to the caller |
+
+The transport does not decide whether a non-2xx status means an expired
+session, a rejected submission, or a transient upstream failure. Each feature
+maps statuses and envelope fields using the evidence in
+[upstream.md](../../upstream.md).
 
 Raw HTML and HTML fragments are parsed by their owning feature, not exposed in
 errors. Large or unexpected bodies are bounded before decoding.
@@ -144,26 +155,26 @@ errors. Large or unexpected bodies are bounded before decoding.
 
 Retry belongs to the operation, not a universal transport interceptor.
 
-- Idempotent GETs may retry a bounded number of connection failures or selected
-  server failures.
-- CSRF recovery may replay an idempotent request once.
-- A submission POST is never blindly replayed because a lost response may
-  already have created a RID.
-- CAPTCHA handling is a verified protocol branch in `SubmissionExecutor`, not a
-  generic HTTP retry.
+- Judge polling repeats idempotent record GETs under its observation policy.
+- A 403 on the record GET may trigger one CSRF refresh and one replay.
+- A submission POST is never replayed because a lost response may already have
+  created a RID.
+- The only submission retry is the verified `InvalidCaptchaException` branch
+  in `SubmissionExecutor`, bounded by `MaxCaptchaRetries`.
 
 ## WebSocket relationship
 
 The main HTTP/2 request connection is not assumed to carry WebSocket traffic.
-The captured WebSocket uses a separate HTTP/1.1 upgrade connection. It belongs
-to the optional record-update provider and shares authentication material
-through an explicit, narrow input.
+The historical capture used a separate HTTP/1.1 upgrade connection. Pushed
+record updates are deferred in this release: no update provider is bundled,
+and the CLI leaves the optional source unset. If a future provider is added, it
+receives authentication material only through an explicit, narrow input.
 
 ## Tests
 
 - The same transport and cookie jar survive across requests.
 - Redirects preserve appropriate cookies and reject cross-origin forwarding.
-- CSRF refresh replays at most one idempotent request.
+- CSRF recovery follows the root C3VK script or falls back to the login page.
 - Response bodies are drained and closed on success and failure.
 - Concurrent requests cancel independently.
 - HTTP/2 is attempted when the transport would otherwise disable it.

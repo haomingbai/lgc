@@ -9,7 +9,9 @@ invokes a configured executable with the absolute image path. It reads one
 answer from standard output.
 
 This provider intentionally provides an automation boundary, not a sandbox.
-The configured executable is trusted local code chosen by the user.
+The configured executable is trusted local code chosen by the user. No
+recognition model is bundled; the program is entirely user-supplied and LGC
+makes no assumption about its implementation or hardware.
 
 ## Configuration
 
@@ -27,13 +29,13 @@ The configured executable is trusted local code chosen by the user.
 
 | Field | Rule |
 |---|---|
-| `executable` | Required; resolved to one program path, never a shell expression |
-| `args` | Array of literal arguments containing exactly one argument that is `{image}` |
-| `timeout` | Required finite duration; bounded by the caller context |
-| `working_dir` | Optional existing directory |
-| `env_allowlist` | Optional exact environment names inherited by the child |
-| `max_stdout_bytes` | Positive answer-size bound |
-| `max_stderr_bytes` | Positive diagnostic-size bound; stderr is not normally printed |
+| `executable` | Required; resolved with `exec.LookPath` at provider construction, never a shell expression |
+| `args` | Required array of literal arguments containing exactly one argument that is `{image}` |
+| `timeout` | Optional positive duration; defaults to `20s` when omitted; further bounded by the caller context |
+| `working_dir` | Optional existing directory used as the child's working directory |
+| `env_allowlist` | Optional exact environment variable names inherited by the child |
+| `max_stdout_bytes` | Positive answer-size bound; default 4096, maximum 16 MiB |
+| `max_stderr_bytes` | Positive diagnostic-size bound; default 4096, maximum 16 MiB; stderr is not normally printed |
 
 The command host does not interpolate shell syntax, redirects, pipes, globs, or
 environment variables. The image path replaces the `{image}` array element
@@ -57,21 +59,17 @@ from becoming executable shell syntax.
 
 For each call the provider:
 
-1. validates the challenge media type;
+1. rejects an empty challenge image or one larger than 8 MiB;
 2. creates an unpredictable per-call directory with owner-only permissions;
-3. writes the image bytes unchanged to an owner-only file with a safe extension
-   derived from the media type;
+3. writes the image bytes unchanged to an owner-only file;
 4. resolves and passes the absolute file path;
 5. runs the program;
-6. closes and removes the file and directory on every exit path.
+6. removes the file and directory on every return path.
 
-The captured challenge is JPEG, so `.jpg` is a verified first-release mapping.
-PNG and other mappings are added only when their media types are observed and
-tested. An unknown media type may use a safe extensionless file if the program
-can identify the image itself; it is never guessed from untrusted input.
-
-The path is an ephemeral capability. It is not written to ordinary logs, and
-the child process must finish reading it before exit.
+The captured challenge is JPEG, so `image/jpeg` maps to `.jpg`. Other media
+types use a safe extensionless file; the extension is never guessed from
+untrusted input. The path is an ephemeral capability. It is not written to
+ordinary logs, and the child process must finish reading it before exit.
 
 ## Process contract
 
@@ -92,17 +90,28 @@ Execution rules:
 
 - `exec.CommandContext` is created directly with an executable and argument
   array.
-- The child receives a minimal environment filtered by `env_allowlist`.
+- The child receives an environment containing only names in `env_allowlist`
+  that are present in the parent environment; otherwise the environment is
+  empty.
 - The image path is not passed through an additional shell parser.
-- Standard input is closed or empty unless a later provider variant explicitly
-  opts into another contract.
-- Standard output and error are bounded while being read.
-- A zero exit status and valid answer are both required.
-- Nonzero exit includes only the exit status and a redacted bounded diagnostic.
-- Timeout or cancellation terminates the process and any owned descendant
-  process group where the platform supports it.
-- Cleanup runs after success, nonzero exit, timeout, cancellation, and panic
-  recovery at the provider boundary.
+- Standard input is empty; the provider does not forward its own input.
+- Standard output and standard error are read into bounded buffers.
+- A zero exit status and a valid answer are both required.
+- A nonzero exit error reports only the exit status and a safe message. Captured
+  stderr is never echoed.
+- Timeout or cancellation terminates the child. On Unix the child runs in its
+  own process group and the whole group is killed; on other platforms the direct
+  child is killed. A two-second wait delay bounds descendant cleanup.
+- Cleanup runs after success, nonzero exit, timeout, and cancellation.
+
+## Answer handling
+
+The provider passes standard output to `captcha.NormalizeAnswer` with the
+configured stdout bound. Surrounding whitespace is trimmed; an empty,
+multiline, internal-whitespace, control-bearing, or oversized answer fails.
+If the output buffer overflowed, the call fails even if the captured prefix
+would otherwise look valid. The provider never returns partial stdout as a
+successful answer.
 
 ## Secret and environment handling
 
@@ -112,26 +121,52 @@ credentials, or test variables.
 
 `env_allowlist` names exact variables the program needs. Values are inherited
 only when present, and variable names or values are never printed. The library
-does not pass session cookies or CSRF state through environment variables.
+does not pass session state or request-authentication metadata through
+environment variables.
 
 The executable can still read any resource available to its operating-system
 user. Documentation must not describe this provider as a security sandbox.
+
+## User-supplied program
+
+LGC ships no local recognition model or third-party runtime for this provider.
+Any executable that follows the contract can be configured:
+
+```text
+<executable> <configured-args-with-one-{image}-placeholder>
+```
+
+The program must read the image path, print exactly one answer line to
+standard output, and exit zero. It may implement any recognition strategy and
+run on any hardware the user chooses; LGC neither bundles nor evaluates it.
+Because the generated configuration no longer contains a command-provider
+program, select the provider explicitly and supply at least `executable` and
+`args`. `timeout` defaults to `20s` when omitted; `max_stdout_bytes` and
+`max_stderr_bytes` default to 4096. Use `env_allowlist` for any environment
+variables the program needs; the child starts with an otherwise empty
+environment.
+
+The multimodal provider is the generated default and is intended for
+deployments where an API credential and remote image egress are acceptable.
 
 ## Errors
 
 | Condition | Error path |
 |---|---|
-| Missing executable or invalid arguments | `ErrPlugin` at provider construction |
-| Temporary file creation failure | `ErrCaptchaRequired` |
+| Missing executable or invalid arguments | `ErrPlugin` at provider construction, or a configuration usage error |
+| Temporary file creation or write failure | `ErrCaptchaRequired` |
 | Program cannot start | `ErrCaptchaRequired` |
-| Nonzero exit | `ErrCaptchaRequired` |
+| Nonzero exit | `ErrCaptchaRequired` with the exit status only |
 | Timeout or cancellation | `ErrCaptchaRequired`, wrapping context state |
 | Empty or malformed answer | `ErrCaptchaRequired` |
-| Output exceeds bounds | `ErrCaptchaRequired` |
+| Standard output exceeds its bound | `ErrCaptchaRequired` |
+| Standard error exceeds its bound | Truncated at the bound; never surfaced or treated as an answer |
 
 The provider never returns partial stdout as a successful answer.
 
-## Tests
+## Test expectations
+
+The package tests cover the implemented subset of these expectations.
 
 - The argument array is preserved without shell expansion.
 - Exactly one image path placeholder is required.

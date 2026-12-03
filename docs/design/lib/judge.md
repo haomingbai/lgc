@@ -2,9 +2,10 @@
 
 ## Responsibility
 
-Judge observation acquires the record for an accepted RID, merges optional
-pushed updates, polls until a terminal runtime status, and returns one coherent
-`JudgeRecord`.
+Judge observation acquires the record for an accepted RID, polls until a
+terminal runtime status, and returns one coherent `JudgeRecord`. The reducer
+can also merge optional advisory pushed updates, but no pushed-update provider
+is bundled in this release; polling is the only observation path shipped.
 
 `JudgeObserver` owns acquisition and policy. `RecordReducer` is an in-memory
 component that turns canonical snapshots and advisory updates into one record.
@@ -18,7 +19,7 @@ type JudgeObserver struct {
 	session      *LuoguSession
 	catalog      *Catalog
 	recordRoute  string
-	updateSource RecordUpdateSource // optional
+	updateSource RecordUpdateSource // optional; unset in this release
 	policy       ObservationPolicy
 }
 
@@ -35,9 +36,9 @@ func (o *JudgeObserver) Observe(
 ```
 
 `recordRoute` comes from one validated runtime route snapshot. `updateSource`
-is an optional public plugin port. When absent, observation uses HTTP polling
-only. The policy controls delay, backoff, and a deadline local to observation;
-it does not change submission timeouts.
+is an optional public plugin port; the first-release CLI leaves it unset, so
+observation uses HTTP polling only. The policy controls delay, backoff, and a
+deadline local to observation; it does not change submission timeouts.
 
 ## Record model
 
@@ -63,6 +64,10 @@ The concrete model can use typed fields rather than a generic map. It preserves
 unknown safe fields only if the public result needs them later. Internal maps
 are copied and never shared with callers.
 
+The parser accepts the observed record shape where top-level `score`, `time`,
+and `memory` aggregates coexist with `detail.judgeResult`. When a detail value
+is zero, the top-level aggregate is used as the fallback.
+
 ## Observation flow
 
 ```mermaid
@@ -76,7 +81,7 @@ sequenceDiagram
     J->>S: GET recordRoute with escaped RID
     S-->>J: canonical snapshot
     J->>R: ApplySnapshot(snapshot)
-    opt update source selected
+    opt update source selected (none bundled in this release)
         J->>W: Follow(ctx, RID)
         W-->>J: advisory RecordUpdate
         J->>R: ApplyUpdate(update)
@@ -92,14 +97,16 @@ sequenceDiagram
     R-->>J: coherent JudgeRecord
 ```
 
-Observation always obtains or has a canonical snapshot before treating a pushed
-update as useful. On reconnect or after a gap, it polls before trusting future
-updates.
+Observation always obtains a canonical snapshot before treating a pushed update
+as useful. With no update source configured, as in this release, the loop polls
+until terminality or timeout.
 
 ## Canonical snapshot precedence
 
 HTTP record snapshots are canonical. Pushed updates are advisory and may be
-partial, duplicated, stale, or out of order.
+partial, duplicated, stale, or out of order. The reducer rules below remain in
+the code and tests for a future provider; they are not an active input path in
+this release.
 
 The reducer obeys these rules:
 
@@ -119,7 +126,8 @@ time and source precedence are explicit rather than guessed from status.
 
 The runtime `RecordStatus` catalog decides whether to poll again.
 
-- The captured configuration marks statuses `0` and `1` as `Poll again`.
+- Runtime snapshots mark statuses `0` (Waiting) and `1` (Judging) as
+  non-terminal and every other observed entry as terminal.
 - Captured terminal statuses include compile and judge outcomes such as `2`,
   `6`, and `12`.
 - These numbers are observations, not permanent client enums.
@@ -133,9 +141,11 @@ The overall record must be terminal before the verdict is finalized.
 
 ## Polling
 
-Polling is the required recovery path.
+Polling is the only observation path in this release and the required recovery
+path for any future update provider.
 
-- Start with a finite configured delay.
+- Perform the first canonical read immediately.
+- Start later polls with a finite configured delay.
 - Apply bounded exponential backoff with jitter.
 - Respect the caller's cancellation and the observation timeout.
 - Bound and decode each response independently.
@@ -145,7 +155,8 @@ Polling is the required recovery path.
   or back off within the stated policy.
 
 The initial HTTP read is deliberately separate from later polling. It provides
-a baseline even when a pushed update arrives early.
+a baseline even when a pushed update would arrive early; with no update source,
+it is simply the first poll.
 
 ## Timeout
 
@@ -158,12 +169,16 @@ When a valid RID exists but the observation deadline elapses:
 
 The CLI maps this case to its dedicated observation-timeout exit status.
 
-## Optional pushed updates
+## Optional pushed updates (deferred)
 
-The update provider implements the port in
-[plugin.md](../plugin.md#record-update-source). The captured transport is a
-WebSocket using a separate HTTP/1.1 upgrade connection from the main HTTP/2
-requests.
+Pushed updates are deferred in this release. No update provider is bundled or
+selected, and the CLI rejects a non-empty `plugins.record_update`
+configuration rather than silently ignoring it. The port and reducer remain so
+a future provider can add advisory updates without changing canonical polling.
+
+The historical capture used a WebSocket with a separate HTTP/1.1 upgrade
+connection from the main HTTP/2 requests. It is evidence for a future provider,
+not an available capability.
 
 ```mermaid
 sequenceDiagram
@@ -179,7 +194,7 @@ sequenceDiagram
     Note over W,J: delivery is outside the lock
 ```
 
-Provider lifecycle rules:
+A future provider must follow these lifecycle rules:
 
 - one reader owns the underlying read at a time;
 - locks never cover blocking reads or callbacks;
@@ -189,9 +204,9 @@ Provider lifecycle rules:
 - provider work honors the observation context and does not outlive `Close`.
 
 The captured evidence does not establish subscription messages, heartbeat
-semantics, reconnect guarantees, or message ordering. The implementation does
-not invent these. Any reconnect is bounded, obtains a fresh canonical poll, and
-preserves polling as the source of truth.
+semantics, reconnect guarantees, or message ordering. A future provider must
+not invent these. Any reconnect must be bounded, obtain a fresh canonical poll,
+and preserve polling as the source of truth.
 
 After one decompressed frame, the capture observed:
 
@@ -213,22 +228,21 @@ verdicts.
 | Context cancellation/deadline | Caller canceled observation |
 | Transport error | A poll could not complete |
 
-An error from an optional pushed-update provider does not stop canonical
-polling. If it is surfaced to the caller, it is marked non-fatal and never
-replaces the terminal record. A canonical record read failure follows the
-configured poll policy.
+A future optional pushed-update provider error must not stop canonical polling.
+If it is surfaced to the caller, it must be marked non-fatal and never replace
+the terminal record. A canonical record read failure follows the configured
+poll policy.
 
 ## Tests
 
 - Polling-only observation reaches a terminal runtime status.
-- Runtime status metadata, not a hard-coded list, controls termination.
+- Runtime status metadata, not a hard-coded verdict list, controls termination.
 - A pending compile result is not prematurely classified as Compile Error.
 - Terminal records cannot regress under a late update.
 - Stale updates do not overwrite newer canonical fields.
 - Updates for another RID are rejected.
 - The reducer is race-free under concurrent snapshot and update inputs.
-- Observation timeout returns the latest record plus `ErrJudgeTimeout`.
-- Cancellation closes the optional update subscription.
-- Provider callbacks run outside locks.
-- Reconnect or channel closure triggers a canonical poll before more updates
-  are trusted.
+- Observation timeout returns the latest record plus `ErrJudgeTimeout` and
+  preserves the RID.
+- Cancellation ends observation and returns the caller's context error.
+- The advisory reducer rules remain tested for a future update provider.

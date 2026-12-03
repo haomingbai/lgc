@@ -3,24 +3,26 @@
 ## Responsibility
 
 CAPTCHA providers turn one fetched image challenge into one answer. The common
-library owns challenge acquisition, cookie updates, expiry, and the decision to
-retry a login or submission. A provider owns only image-to-answer conversion.
+library owns challenge acquisition, session-state updates, expiry, and the
+decision to retry a login or submission. A provider owns only image-to-answer
+conversion.
 
 The first release has two implementations behind the same interface:
 
-| Provider ID | Strategy | Detailed design |
-|---|---|---|
-| `lgc.captcha.command` | Write the image to a temporary path and invoke a configured program | [captcha-command.md](captcha-command.md) |
-| `lgc.captcha.multimodal` | Send the image and a constrained prompt to a configured multimodal API | [captcha-multimodal.md](captcha-multimodal.md) |
+| Provider ID | Strategy | Generated-config role | Detailed design |
+|---|---|---|---|
+| `lgc.captcha.multimodal` | Send the image and a constrained prompt to an OpenAI-compatible multimodal API | Default | [captcha-multimodal.md](captcha-multimodal.md) |
+| `lgc.captcha.command` | Write the image to a private temporary path and invoke a trusted configured program | Alternative; runs a user-supplied executable | [captcha-command.md](captcha-command.md) |
 
 The configuration selects exactly one provider. It is used by `login` and by
 the conditional submission CAPTCHA branch. The library does not silently fall
 back to another solver because the two strategies have different privacy,
-latency, and failure behavior.
+latency, hardware, and failure behavior.
 
 ## Common interface
 
 ```go
+// lib/domain
 type CaptchaKind string
 
 const (
@@ -34,15 +36,16 @@ type CaptchaChallenge struct {
 	Image     []byte
 }
 
+// lib/port
 type CaptchaSolver interface {
-	Solve(ctx context.Context, challenge CaptchaChallenge) (string, error)
+	Solve(ctx context.Context, challenge domain.CaptchaChallenge) (string, error)
 }
 ```
 
 The challenge bytes are exactly what the upstream challenge response returned.
-The provider does not refetch the image or mutate Luogu cookies. The library
-retains ownership of the input slice for the duration of the call; a provider
-must copy it if work continues beyond return.
+The provider does not refetch the image or mutate Luogu session state. The
+library retains ownership of the input slice for the duration of the call; a
+provider must copy it if work continues beyond return.
 
 ```mermaid
 flowchart LR
@@ -58,26 +61,48 @@ flowchart LR
 
 ## Answer contract
 
-Both providers return the same value shape and apply the same validation:
+Both providers return the same value shape, and the core applies the same
+validation through `captcha.NormalizeAnswer`:
 
 - output must be valid UTF-8;
-- surrounding spaces and line terminators may be removed;
+- surrounding whitespace and line terminators are removed;
 - internal characters are not lowercased, reordered, or guessed;
-- empty output, multiple non-empty lines, control characters, or output above
-  the configured limit are failures;
+- empty output, multiple lines, internal whitespace, control characters, or
+  output above the configured bound are failures;
+- the shared default bound is 256 bytes; a provider may apply a smaller
+  explicit bound, and the command provider also bounds captured stdout;
 - no answer is cached or reused after the call.
 
-Answer validation is shared by a CAPTCHA contract test. The core does not know
-whether the answer came from a program or a model.
+Answer validation is exercised by the shared `lib/captcha` tests. The core
+does not know whether the answer came from a program or a model.
 
 The authoritative normalization helper lives in the common library. The login
-and submission workflows call it once immediately after `Solve`; a provider can
+and submission workflows call it once immediately after `Solve`; a provider may
 call the same helper for early failure, but the core still validates the value
 it receives. A custom provider cannot bypass the final answer constraints.
 
 ## Configuration
 
-Provider selection is explicit:
+Provider selection is explicit. The generated default selects the remote
+multimodal provider:
+
+```json
+{
+  "plugins": {
+    "captcha": "lgc.captcha.multimodal"
+  },
+  "plugin_config": {
+    "lgc.captcha.multimodal": {
+      "endpoint": "https://<model-endpoint>/v1/chat/completions",
+      "model": "<model-name>",
+      "api_key_ref": "env:<API_KEY_VARIABLE>",
+      "timeout": "60s"
+    }
+  }
+}
+```
+
+The external-command provider uses the same selection mechanism:
 
 ```json
 {
@@ -94,13 +119,12 @@ Provider selection is explicit:
 }
 ```
 
-The command provider is the default example because it does not require a
-remote service. It still has no implicit default executable. A missing,
-invalid, or unreachable selected provider fails during `login` setup or when
-the first challenge is solved.
+The command provider has no implicit default executable and no bundled
+recognition program. A missing, invalid, or unreachable selected provider fails
+during resource generation or when the first challenge is solved.
 
-Provider configuration contains no Luogu password, cookie, CSRF token, or
-CAPTCHA answer. Model API keys are secret references resolved by the command
+Provider configuration contains no Luogu password, session state, or CAPTCHA
+answer. Model API credentials are secret references resolved by the command
 host and passed only to the selected provider.
 
 ## Lifecycle and concurrency
@@ -111,44 +135,58 @@ host and passed only to the selected provider.
 - One `Solve` call produces at most one answer.
 - A timeout, process failure, API failure, or invalid answer returns a typed
   CAPTCHA error.
-- Provider shutdown cancels outstanding work and removes resources.
+- Caller cancellation stops a `Solve` call and removes its temporary
+  resources.
 - The provider never starts a background retry of the submission itself.
 
 ## Failure boundaries
 
 | Condition | Result |
 |---|---|
-| Provider not selected or invalid | `ErrPlugin` before login |
+| Selected provider invalid or missing configuration | `ErrPlugin` or a configuration usage error before login |
+| No provider selected for `login` | `ErrPlugin` during resource generation, before the password prompt |
+| No provider selected for `submit` | Submission proceeds; an upstream challenge then fails as `ErrCaptchaRequired` |
 | Challenge image empty | `ErrCaptchaRequired` |
 | Solver timeout or cancellation | `ErrCaptchaRequired`, wrapping the cause |
-| Solver exits abnormally | `ErrCaptchaRequired` |
+| Solver exits abnormally or the API fails | `ErrCaptchaRequired` |
 | Solver produces invalid output | `ErrCaptchaRequired` |
-| Login challenge answer rejected | The authentication flow obtains a fresh challenge |
-| Submission CAPTCHA retry rejected | `SubmissionExecutor` stops; it does not submit again |
+| Login challenge answer rejected | The authentication flow obtains a fresh challenge while login attempts remain |
+| Submission CAPTCHA retry rejected | `SubmissionExecutor` stops after its retry bound; it does not submit again |
 
 A transient failure inside the multimodal HTTP client may be retried within
 that solver call. That retry reuses the existing image and does not resend the
 Luogu submission.
 
-## Security
+## Hardware and privacy
 
-- Neither implementation receives the account password, Luogu cookies, or CSRF
-  tokens.
+- No local recognition model is bundled. The command provider runs a
+  user-supplied executable and makes no assumption about the program's
+  implementation or hardware; the user is responsible for it.
+- The multimodal provider does not run a local CV model and therefore assumes
+  no local accelerator. It sends the challenge image to the configured remote
+  endpoint, which is an explicit user choice.
+- Neither implementation receives the account password or authenticated Luogu
+  session state.
 - The command provider treats the program as trusted local code and passes only
   a restrictive image path plus explicitly configured arguments.
-- The multimodal provider treats external image egress as an explicit user
-  choice and uses HTTPS with normal certificate verification.
-- Images, answers, API keys, process arguments containing secrets, and raw
-  provider responses never appear in normal output or errors.
+- The multimodal provider uses HTTPS with normal certificate verification and
+  rejects redirects.
+- Images, answers, API credentials, process arguments containing secrets, and
+  raw provider responses never appear in normal output or errors.
 - Challenge files and in-memory image copies are removed after each attempt.
 - A challenge page cannot select, configure, or launch a provider.
 
-## Contract tests
+## Contract test expectations
+
+The package tests cover the implemented subset of these expectations; every
+provider change must preserve the full contract.
 
 - Both providers satisfy the same challenge and answer contract.
-- Empty, multiline, control-character, and oversized answers fail.
+- Empty, multiline, internal-whitespace, control-character, and oversized
+  answers fail.
 - Surrounding whitespace is handled consistently.
 - Cancellation returns promptly and removes provider resources.
 - Concurrent calls do not share challenge files or mutable image buffers.
 - Provider errors never include secrets or raw responses.
 - A solver failure never causes a duplicate Luogu submission.
+- No recognition model or third-party runtime is bundled with LGC.

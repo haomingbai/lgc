@@ -2,28 +2,42 @@
 
 ## Status
 
-Status: draft for review.
+Status: implemented (`v0.2.0-dev`).
 
 This document is the entry point for the LGC design. LGC is a Go Luogu client
 whose primary consumers are command-line workflows and LLM-driven tools. The
-repository does not yet contain an implementation; the Go declarations in the
-detailed documents describe intended boundaries rather than an existing API.
-The [Luogu upstream API reference](upstream.md) remains authoritative for
-observed upstream behavior.
+repository contains a working CLI and library; this document and the command
+and plugin documents describe the implemented boundaries. The library module
+documents describe core protocol responsibilities. The [Luogu upstream API
+reference](upstream.md) remains authoritative for observed upstream behavior,
+and marks unverified protocol details as such.
+
+The implementation was verified live on 2026-12-04: password login with the
+multimodal CAPTCHA provider, anonymous problem JSON fetch, and a `P1001` C++20
+O2 submission reaching `Accepted 10/10`. Pushed record updates were not part of
+that verification and are not shipped in this release; the verification
+account and record ID are intentionally omitted.
 
 ## Scope
 
-The initial product exposes two commands:
+The CLI exposes:
 
-- `login`, which authenticates a profile and persists an explicit session
+- `login`, which authenticates a profile and persists a versioned session
   snapshot;
-- `submit`, which submits source code and waits for a judge result.
+- `logout`, which deletes a saved snapshot;
+- `submit`, which submits source code and optionally waits for the judge result;
+- `problem`, which fetches metadata and statement content anonymously or with a
+  saved session;
+- `config init|show|path`, `help`, and `version`.
 
-The reusable library also contains an optional problem-content loader. It is
-not exposed by the initial CLI.
+The reusable library also contains the problem loader used by `problem`, the
+runtime catalog, the submission builder and executor, and the judge observer.
 
-Answer-file submission, contest submission, alternate login providers, and
-unverified interactive challenge protocols are out of scope.
+Answer-file submission, contest submission, alternate login providers, pushed
+record updates, and unverified interactive challenge protocols are out of
+scope. LGC bundles no local CAPTCHA recognition model and makes no GPU
+assumption: the default multimodal provider performs a remote API call, while
+the command provider can run a user-supplied executable or custom model.
 
 ## Component model
 
@@ -38,9 +52,9 @@ The system has three top-level components:
 The `cmd` component is itself a one-way pipeline of four internal components:
 an argument reader, a configuration reader, a resource generator, and an
 executor. The configuration reader consumes the argument reader's invocation
-because a later command-line option will let the user select the configuration
-file location. The resource generator depends on both reads, and the executor
-receives only the generated execution bundle.
+because a command-line option selects the configuration file location. The
+resource generator depends on both reads, and the executor receives only the
+generated execution bundle.
 
 The dependency direction is deliberate:
 
@@ -73,7 +87,7 @@ flowchart TB
     subgraph PLUGINS["plugin component"]
         Captcha["CAPTCHA providers"]
         Store["session stores"]
-        Updates["record-update providers"]
+        Updates["record-update port<br/>(deferred)"]
         Problem["problem-content providers"]
     end
 
@@ -81,7 +95,6 @@ flowchart TB
     Generate --> Contracts
     Generate --> Captcha
     Generate --> Store
-    Generate --> Updates
     Generate --> Problem
     Captcha -.->|"implements"| Contracts
     Store -.->|"implements"| Contracts
@@ -125,12 +138,12 @@ while implementation decisions evolve.
 | Common library | Public contracts, package boundaries, shared invariants, and core workflow integration | [lib.md](design/lib.md) |
 | Plugin provider | Provider contract, registration, selection, lifecycle, compatibility, and built-in adapters | [plugin.md](design/plugin.md) |
 | Authentication | Credentials, login exchange, independent user and session state, and session snapshots | [lib/auth.md](design/lib/auth.md) |
-| HTTP transport | Shared client, connection reuse, cookies, CSRF, redirects, and request lifetime | [lib/transport.md](design/lib/transport.md) |
+| HTTP transport | Shared client, connection reuse, session state, request authentication, redirects, and request lifetime | [lib/transport.md](design/lib/transport.md) |
 | Runtime catalog | Runtime language and record-status metadata, immutable snapshots, and lookups | [lib/catalog.md](design/lib/catalog.md) |
 | Problem model | Problem identity, optional content, and the problem-loader boundary | [lib/problem.md](design/lib/problem.md) |
 | Submission | Parameter construction, serialization, CAPTCHA retry, and execution | [lib/submission.md](design/lib/submission.md) |
-| Judge observation | Record snapshots, optional pushed updates, reduction, polling, and timeout semantics | [lib/judge.md](design/lib/judge.md) |
-| CAPTCHA providers | Shared solver contract, external-command implementation, and multimodal-API implementation | [plugin/captcha.md](design/plugin/captcha.md) |
+| Judge observation | Record snapshots, reduction, polling, and timeout semantics; pushed updates are deferred | [lib/judge.md](design/lib/judge.md) |
+| CAPTCHA providers | Shared solver contract, external-command implementation, and multimodal-API implementation; no recognition model is bundled | [plugin/captcha.md](design/plugin/captcha.md) |
 
 ## End-to-end flows
 
@@ -142,11 +155,12 @@ flowchart LR
     Login["login"] --> Session["authenticated<br/>session snapshot"]
     Session --> Store["selected session-store plugin"]
     Store --> Restore["restored session"]
+    Problem["problem"] --> Loader["selected problem loader"]
     Submit["submit"] --> Restore
     Restore --> Catalog["runtime catalog"]
     Catalog --> Build["SubmissionBuilder"]
     Build --> Execute["SubmissionExecutor"]
-    Execute --> Observe["JudgeObserver"]
+    Execute --> Observe["JudgeObserver<br/>(polling)"]
     Observe --> Result["structured result"]
 ```
 
@@ -164,10 +178,15 @@ Two rules apply to every flow:
 - Runtime language IDs, disabled flags, O2 capability, and record statuses are
   read from upstream configuration rather than compiled in as permanent
   enumerations.
-- HTTP record snapshots are canonical. Optional pushed updates accelerate
-  observation and never replace the polling recovery path.
-- Passwords, CAPTCHA answers, cookies, and CSRF values are transient secrets.
-  They are never included in normal output, errors, metrics, or documentation.
+- HTTP record snapshots are canonical. Polling is the only observation path in
+  this release; pushed updates are deferred.
+- Passwords, CAPTCHA answers, and authenticated session state are transient
+  secrets. They are never included in normal output, errors, metrics, or
+  documentation. A password is never accepted as an ordinary command-line
+  argument.
+- No local CAPTCHA recognition model is bundled. The command provider runs a
+  user-supplied executable through a fixed contract; the multimodal provider
+  performs one remote API call. Neither path assumes local GPU hardware.
 - `lib` has no process-global mutable state. `cmd` owns process lifetime and
   selected provider lifetime.
 - Plugin selection is deterministic. Missing, duplicate, or incompatible
@@ -184,35 +203,53 @@ Two rules apply to every flow:
    library ABI and platform constraints; the same capability boundaries can
    support a separate process protocol later.
 5. Core protocol workflows remain ordinary library code rather than plugin
-   implementations. CAPTCHA recognition, session persistence, pushed record
-   updates, and optional problem-content loading are replaceable boundaries.
-6. CAPTCHA has two interchangeable implementations: an external command that
-   receives an image path, and a multimodal API client. The selected
-   implementation never changes submission retry policy.
+   implementations. CAPTCHA recognition, session persistence, and optional
+   problem-content loading are replaceable boundaries. The record-update port
+   remains reserved, but no provider ships in this release.
+6. CAPTCHA has two interchangeable implementations: a trusted external command
+   that receives an image path, and an OpenAI-compatible multimodal API client.
+   The generated configuration selects the multimodal provider by default. No
+   local recognition model is bundled; the command provider runs only a
+   user-supplied executable. The selected implementation never changes
+   submission retry policy.
 7. `cmd` composes resources before execution and runs exactly one command. Its
    argument, configuration, resource, and executor layers communicate in one
    direction; the executor never reads arguments or configuration again.
+8. CAPTCHA tooling is hardware-neutral. The command-provider contract lets a
+   user install any external recognizer, including a CPU-trained model, without
+   changing LGC; the default multimodal provider does no local inference.
 
 ## Open technical risks
 
-- The runtime `_version` used by `GET /_lfe/config/auth` still needs a stable
-  discovery strategy.
-- WebSocket subscription, heartbeat, and reconnect semantics remain unverified.
-- CAPTCHA recognition quality, command-provider isolation expectations,
-  multimodal protocol selection, model latency, cost, and external image
-  handling require empirical validation and explicit user configuration.
-- The secure session-store implementation needs a platform-specific decision.
+- CAPTCHA recognition quality remains empirical. No model is bundled; the
+  multimodal provider adds network latency, cost, and explicit image egress,
+  while a user-supplied command recognizer must be evaluated and operated by
+  the caller.
+- Upstream request and response shapes can change. Runtime route templates are
+  refreshed from `GET /_lfe/config/auth`, but the parser still relies on the
+  observed document shape.
+- The runtime configuration request works without a `_version` query in this
+  build. Whether upstream later requires version negotiation remains
+  unverified.
+- The file session store uses owner-only permissions and atomic replacement,
+  but it does not encrypt snapshots at rest. A platform-specific secure store
+  is not implemented.
+- Pushed record updates are deferred. Their subscription, heartbeat, and
+  reconnect semantics would need a new design and verification before they are
+  reintroduced.
 - Dynamic third-party plugins would require serialization, isolation, and a
   separate compatibility policy; they are not part of the first release.
 
 ## Review checklist
 
-- [ ] Each component respects the dependency direction in the architecture
+Reviewed against the implementation and the package-level test suite:
+
+- [x] Each component respects the dependency direction in the architecture
       diagram.
-- [ ] The `cmd` argument, configuration, resource, and executor stages keep
+- [x] The `cmd` argument, configuration, resource, and executor stages keep
       their documented input, output, and lifecycle ownership boundaries.
-- [ ] Each crosscutting rule has one authoritative module.
-- [ ] Every plugin implements an interface declared by `lib`.
-- [ ] Command behavior does not add a second validation or policy layer.
-- [ ] Upstream claims link to evidence rather than being inferred from this
-      design.
+- [x] Each crosscutting rule has one authoritative module.
+- [x] Every plugin implements an interface declared by `lib`.
+- [x] Command behavior does not add a second validation or policy layer.
+- [x] Upstream claims link to evidence rather than being inferred from this
+      design, and unverified claims are marked.

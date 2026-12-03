@@ -1,24 +1,57 @@
 # Unit Tests
 
-The current test tree is intentionally incomplete. It establishes locations
-and a shared suite harness without asserting product behavior.
+The test tree has two layers: package-level tests that exercise the
+implementation, and two category suites that provide a shared harness for
+cross-package functional and regression cases.
 
 ```text
 tests/unit/
-  functional/   functional unit-test suite
-  regression/   regression unit-test suite
+  functional/   functional unit-test suite (harness wired; no cases yet)
+  regression/   regression unit-test suite (harness wired; no cases yet)
+
+cmd/internal/arguments/        argument grammar and option precedence
+cmd/internal/configuration/    configuration loading, validation, secrets
+cmd/internal/resources/        provider registry and resource generation
+cmd/internal/executor/         command execution, rendering, exit mapping
+cmd/lgc/                       end-to-end CLI test against a fake server
+
+lib/captcha/                   shared answer normalization
+lib/config/                    runtime configuration parsing and catalogs
+lib/judge/                     record parsing, reduction, polling
+lib/problem/                   problem rendering
+lib/session/                   login flow, snapshot codec, request policy
+lib/submission/                construction, encoding, CAPTCHA branch
+
+plugin/captcha/command/        external-command solver and isolation
+plugin/captcha/multimodal/     OpenAI-compatible client and retries
+plugin/problem/http/           problem HTTP loader
+plugin/sessionstore/file/      atomic local snapshot storage
 ```
 
-Coverage is measured across the whole module while running both unit-test
-categories. It is a test concern, not a separate product test type.
+The package tests use fake HTTP servers, test doubles, and temporary
+directories; they do not contact Luogu. The end-to-end CLI test covers
+configuration writing, login, an anonymous problem fetch, the submission
+CAPTCHA branch and retry wiring, judge polling with timeout and no-wait
+contracts, command-line precedence, and file, string, and standard-input source
+modes.
+
+The `functional` and `regression` suites are intentionally empty shells. They
+execute the shared harness in `internal/testsuite` and contain no cases yet;
+product behavior is currently covered by the package-level tests above.
+
+Coverage is measured across the whole module while running the unit-test
+categories:
 
 ```sh
+go test ./...
 go test ./tests/unit/...
 go test ./tests/unit/functional
 go test ./tests/unit/regression
-go test ./tests/unit/... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
+go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
 go tool cover -func=coverage.out
 ```
 
-The initial suites contain no cases. Tests for integrations, end-to-end
-workflows, and live upstream services are not part of this scaffold.
+Live upstream verification is not part of the checked-in test tree. The
+release was manually verified on 2026-12-04 for password login with the
+multimodal CAPTCHA provider, anonymous problem JSON fetch, and a `P1001` C++20
+O2 submission reaching `Accepted 10/10`; the account and record ID are omitted.

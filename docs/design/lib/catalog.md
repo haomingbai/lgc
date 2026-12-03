@@ -40,6 +40,7 @@ type RuntimeSnapshot struct {
 
 type Language struct {
 	ID       LanguageID
+	Type     string
 	Name     string
 	Family   string
 	Disabled bool
@@ -50,10 +51,14 @@ type Language struct {
 type RecordStatus struct {
 	ID       int
 	Type     string
+	Name     string
 	Short    string
-	PollAgain bool
+	Terminal bool
 }
 ```
+
+The 2026-12-04 fetch produced 35 language entries, including the sentinel ID
+`0` named `Invalid`, and 16 record-status entries.
 
 The snapshot is immutable after publication. Collections are copied on entry so
 callers cannot mutate shared state.
@@ -92,42 +97,47 @@ func (c *Catalog) RecordStatus(id int) (RecordStatus, bool)
 does not publish a partially parsed result. `Replace` validates the complete
 candidate before one atomic swap.
 
+The embedded fallback supplies the verified route table and status table but
+no language entries. A submission therefore requires a successful runtime
+refresh; the fallback cannot resolve a language by itself.
+
 `Current` returns an immutable snapshot value. Long-running operations capture
 one snapshot at the start so a concurrent refresh cannot change a decision
 halfway through.
 
-### `_version` discovery
+### No `_version` requirement
 
-`GET /_lfe/config/auth` requires a `_version` query value supplied by the site's
-client runtime. The captured endpoint does not return its own version, and the
-evidence does not establish a standalone discovery endpoint.
+The 2026-10-24 capture included a `_version` query value supplied by the site's
+client runtime. The 2026-12-04 verification requested
+`GET /_lfe/config/auth` without that query and received the full route,
+language, and status document. The loader therefore sends the path directly and
+does not perform version discovery.
 
-The loader must obtain the version from a documented client-runtime source, or
-return a diagnostic rather than inventing a constant. Options to evaluate
-during implementation are:
-
-- parse a version exposed by the authenticated root or login page;
-- discover a same-origin runtime asset and extract its version;
-- use a cached validated snapshot only for explicitly non-authoritative work.
-
-No cached language snapshot is used to bypass a failed runtime refresh for a
-new submission unless a later decision explicitly accepts stale metadata.
+A failed refresh leaves the previous snapshot intact and returns an error. The
+embedded snapshot is a route/status fallback, not a reason to accept stale
+language metadata for a new submission.
 
 ## Language lookup
 
-`LookupLanguage` accepts:
+`LookupLanguage` resolves in this order:
 
-- a decimal language ID as text;
-- an exact, case-sensitive language name from the runtime snapshot.
+1. a decimal numeric ID;
+2. an exact, case-sensitive `type`;
+3. an exact, case-sensitive `name`;
+4. a case-insensitive `type`;
+5. a case-insensitive `name`.
 
-It performs an exact lookup and returns `found=false` when no enabled mapping
-exists. It never chooses a default language and never fuzzy-matches names.
+Each tier must produce a unique match. An ambiguous tier falls through to the
+next, narrower tier. The lookup returns `found=false` when no tier resolves; it
+never chooses a default language and never performs substring or fuzzy
+matching.
 
 Validation rejects:
 
 - duplicate numeric IDs;
-- duplicate names where name lookup would be ambiguous;
+- duplicate case-insensitive names that would make name lookup ambiguous;
 - missing IDs or names;
+- language keys that do not match the embedded `id` field;
 - invalid file-extension metadata if present.
 
 Disabled languages remain available by explicit ID for diagnostics, but a
@@ -139,7 +149,8 @@ that check once as part of construction.
 `canO2` is language metadata, not an inference from language family. The
 captured configuration showed O2 capability for Pascal, C, C++ variants, Rust,
 Haskell, and OCaml, and no capability for Java, Python, Go, Node.js, and several
-other entries.
+other entries. On 2026-12-04, a C++20 submission with `enableO2: 1` reached
+Accepted.
 
 The rules are:
 
@@ -153,23 +164,26 @@ See the [upstream O2 evidence](../../upstream.md#o2-capability).
 
 ## Record statuses
 
-Status IDs and display names come from `RecordStatus`. The client does not
-hard-code a permanent verdict table.
+Status IDs, types, names, and short names come from `RecordStatus`. The client
+does not hard-code a permanent verdict table.
 
-The observed `Poll again` values identify status `0` and `1` as non-terminal
-and the captured error/success statuses as terminal. They remain runtime data,
-not an enum compiled into the reducer.
+The 2026-12-04 document contained 16 status entries. During parsing, statuses
+`0` (Waiting) and `1` (Judging) are marked non-terminal and every other entry
+is marked terminal. The embedded fallback uses the same rule. These values
+remain runtime data rather than a compiled enum of verdicts.
 
-If a returned status is absent or its metadata is malformed, observation fails
-with `ErrMalformedUpstream` instead of guessing that it is terminal. This avoids
-returning a partial judge result as a verdict.
+If a returned status is absent from the snapshot or its metadata is malformed,
+observation fails with `ErrMalformedUpstream` instead of guessing that it is
+terminal. This avoids returning a partial judge result as a verdict.
 
 ## Route templates
 
 Routes are parsed from runtime configuration into named templates. The client
 substitutes only validated path parameters such as `pid` or `rid`. Runtime
 routes must remain same-origin HTTPS paths; a route that changes origin or
-scheme is rejected unless a future security decision permits it.
+scheme is rejected unless a future security decision permits it. The
+configuration request itself uses the fixed same-origin path
+`/_lfe/config/auth` and no query string.
 
 Static protocol facts such as known headers remain code constants. Mutable
 endpoint paths remain configuration.
@@ -188,8 +202,11 @@ endpoint paths remain configuration.
 - Embedded and runtime snapshots both validate through the same path.
 - A malformed or partial refresh never replaces the current snapshot.
 - Concurrent readers always observe a coherent snapshot.
-- Numeric and exact-name lookup resolve the same language.
+- Numeric ID, exact type/name, and case-insensitive type/name tiers resolve the
+  same language.
+- An ambiguous lookup tier falls through to the next tier.
 - Unknown and disabled languages remain distinguishable.
 - O2 capability is taken from metadata, not family or name heuristics.
-- Status terminality comes from `PollAgain`, not the numeric value alone.
+- Status terminality follows the snapshot rule (statuses `0` and `1` are
+  non-terminal), not a compiled verdict list.
 - Runtime routes cannot redirect credentials to another origin.

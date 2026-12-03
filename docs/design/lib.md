@@ -26,12 +26,18 @@ discovery, or selection of concrete providers.
 lib/
   domain/       plain values and typed error categories
   port/         interfaces implemented by plugins
+  platform/     per-user configuration and state directory policy
   session/      authentication state and authorized HTTP access
   config/       runtime configuration parsing and catalogs
   problem/      problem value and optional loader
   submission/   construction, encoding, and execution
   judge/        observation, update merging, and polling
 ```
+
+`platform` is a dependency-free leaf used by the command configuration reader
+and the file session store. It centralizes the Linux/XDG, macOS Application
+Support, and Windows roaming/local AppData conventions so the two callers
+cannot drift.
 
 The dependency direction is:
 
@@ -82,12 +88,16 @@ The public surface is intentionally narrow:
 | Runtime config | refresh and query immutable language/status snapshots | [catalog.md](lib/catalog.md) |
 | Problem | data value and optional content-loader port | [problem.md](lib/problem.md) |
 | Submission | build, encode, execute, receive a RID | [submission.md](lib/submission.md) |
-| Judge | observe, reduce snapshots and updates, polling fallback | [judge.md](lib/judge.md) |
+| Judge | observe, reduce snapshots and updates, poll to terminality | [judge.md](lib/judge.md) |
 | Providers | typed extension interfaces and descriptors | [plugin.md](plugin.md) |
 
 Constructors accept dependencies explicitly. Library calls do not consult
 global registries, process environment variables, or package-level mutable
 configuration.
+
+Pushed record updates are deferred in this release. The public
+`RecordUpdateSource` port and reducer remain, but no provider is bundled; judge
+observation uses HTTP polling only.
 
 ## Core versus extension
 
@@ -96,9 +106,9 @@ out-of-package implementations are stable ports.
 
 | Concern | Classification | Reason |
 |---|---|---|
-| `CaptchaSolver` | Public port | Recognition strategy and human interaction vary by caller |
+| `CaptchaSolver` | Public port | A user-supplied external program or a remote multimodal API; no recognition model is bundled and no local GPU is assumed |
 | `SessionStore` | Public port | Secure storage differs by platform and deployment |
-| `RecordUpdateSource` | Public port | WebSocket, long polling, or disabled updates are transport choices |
+| `RecordUpdateSource` | Public port | WebSocket, long polling, or other pushed updates; no provider is bundled in this release |
 | `ProblemLoader` | Public port | Content parsing is optional and can use a different representation |
 | `HTTPDoer` | Internal seam | It supports tests and transport composition; plugins must not replace the session transport arbitrarily |
 | `SubmissionEncoder` | Core implementation seam | The upstream request shape belongs to the submission protocol |

@@ -5,7 +5,12 @@
 Provider ID: `lgc.captcha.multimodal`
 
 The provider sends one challenge image and a constrained recognition prompt
-through a configured multimodal model API, then returns one CAPTCHA answer.
+through a configured OpenAI-compatible chat-completions API, then returns one
+CAPTCHA answer. It is the generated default and is intended for deployments
+where remote image egress and an API credential are acceptable.
+
+The provider does not run a CV model locally. It makes no CUDA, GPU, or Torch
+assumption; inference happens at the configured remote endpoint.
 
 The wire protocol is owned by this plugin. The common library depends only on
 `CaptchaSolver`; it does not know the model vendor, request schema, or prompt.
@@ -14,38 +19,43 @@ The wire protocol is owned by this plugin. The common library depends only on
 
 ```json
 {
-  "endpoint": "https://<model-endpoint>/<path>",
+  "endpoint": "https://<model-endpoint>/v1/chat/completions",
   "model": "<model-name>",
   "api_key_ref": "env:<API_KEY_VARIABLE>",
-  "timeout": "30s",
+  "timeout": "60s",
   "max_response_bytes": 65536,
   "max_answer_bytes": 256,
-  "max_output_tokens": 32,
-  "max_transport_retries": 1
+  "max_output_tokens": 128,
+  "max_transport_retries": 1,
+  "disable_thinking": true,
+  "json_response": true,
+  "prompt": "<optional fixed instruction>"
 }
 ```
 
 | Field | Rule |
 |---|---|
-| `endpoint` | Required HTTPS URL; credentials are not embedded in it |
-| `model` | Required provider-specific model identifier |
-| `api_key_ref` | Required secret reference; never a literal key |
-| `timeout` | Required finite duration, including response-body read |
-| `max_response_bytes` | Positive bound before JSON decoding |
-| `max_answer_bytes` | Positive bound after answer extraction |
-| `max_output_tokens` | Small positive model-output budget |
-| `max_transport_retries` | Small finite bound for transient failures |
+| `endpoint` | Required URL; HTTPS, or HTTP only for a loopback test server; credentials must not be embedded |
+| `model` | Required non-empty provider-specific model identifier |
+| `api_key_ref` | Required secret reference of the form `env:<NAME>`; never a literal key |
+| `timeout` | Required positive duration, including response-body read; generated default `60s` |
+| `max_response_bytes` | Positive bound before JSON decoding; default 65536, maximum 64 MiB |
+| `max_answer_bytes` | Positive bound after answer extraction; default 256, maximum 1 MiB |
+| `max_output_tokens` | Small positive model-output budget; default 128, maximum 4096 |
+| `max_transport_retries` | Non-negative bound for transient failures; default 0 in the provider, 1 in the generated configuration, maximum 10 |
+| `disable_thinking` | Boolean; default true |
+| `json_response` | Boolean; default true |
+| `prompt` | Optional fixed instruction; an empty value uses the built-in prompt |
 
 The command host resolves `api_key_ref` and passes the secret through a
-redacted value to the provider. The plugin does not scan the process
-environment itself and configuration files never contain the resolved key.
-The first-release secret scheme is `env:<NAME>`, resolved once when the selected
-provider is opened.
+transient `api_key` field. The plugin does not scan the process environment for
+unrelated variables, and configuration files never contain the resolved key.
+The generated configuration references the `LGC_CAPTCHA_API_KEY` environment
+variable by name; the referenced value is never documented or printed.
 
-If the chosen API is OpenAI-compatible, its adapter can map the same
-`ImageQuestion` into that API's multimodal request format. Supporting another
-protocol adds another client adapter behind the plugin's internal interface;
-it does not change `CaptchaSolver`.
+The generated `config init` document uses an OpenAI-compatible DeepSeek
+endpoint and the `deepseek-flash` model. Change `endpoint`, `model`, and
+`api_key_ref` to target another compatible service.
 
 ## Internal client seam
 
@@ -64,37 +74,65 @@ type MultimodalClient interface {
 ```
 
 `ImageQuestion` is not a public library port. It lets one provider implementation
-support multiple API protocols while keeping `CaptchaSolver` stable.
+support another API protocol while keeping `CaptchaSolver` stable. The bundled
+implementation sends the OpenAI-compatible request shape described below.
 
 ## Request design
 
-The protocol adapter must send the following semantic inputs:
+The adapter sends one JSON `POST` to the configured endpoint:
 
 - the configured model identifier;
-- one instruction to transcribe the visible CAPTCHA text;
-- one instruction to return only a machine-parseable answer object;
-- the challenge MIME type;
-- the exact challenge image bytes, encoded by the protocol adapter.
+- one user message containing a text instruction and an `image_url` content
+  part whose value is a `data:<media-type>;base64,<image>` URI;
+- `max_tokens` from `max_output_tokens`;
+- `temperature` fixed at `0`;
+- `thinking: {"type": "disabled"}` when `disable_thinking` is true (the
+  default);
+- `response_format: {"type": "json_object"}` when `json_response` is true (the
+  default);
+- `Authorization: Bearer <resolved-key>`.
 
-The default prompt is fixed by LGC and can be overridden only through trusted
-provider configuration. It must not ask for chain-of-thought, explanations,
-confidence, translation, or code.
+The default prompt is:
 
-Example desired model result:
-
-```json
-{
-  "answer": "<captcha-text>"
-}
+```text
+Transcribe the characters shown in this CAPTCHA image exactly. Reply with only a JSON object of the form {"answer":"<text>"} and nothing else.
 ```
 
-The adapter parses the response according to its own protocol, extracts the
-answer field, and hands only that string to shared answer validation. It does
-not use a broad regular expression that can turn prose into a guessed answer.
+`prompt` may override it through trusted provider configuration. The request
+does not ask for chain-of-thought, explanations, confidence, translation, or
+code.
 
-The request sets a small model-output budget appropriate for a short CAPTCHA
-label. Exact API field names, image encoding, and structured-output mechanism
-belong to the selected protocol adapter.
+The `thinking` and `response_format` fields are part of the OpenAI-compatible
+shape used by the default endpoint. Whether another compatible endpoint honors
+them is endpoint-specific and unverified; the answer validation still applies
+when they are ignored. `--captcha-thinking` enables thinking and raises the
+output-token budget to 4096 for that invocation, because reasoning tokens are
+consumed before the final JSON object is emitted.
+
+## Response handling
+
+The response must be HTTP 200. The provider requires exactly one choice. It
+first looks for a JSON object containing a non-empty `answer` field, accepting
+only that field and tolerating surrounding or trailing prose. If no such object
+exists, it accepts a single non-empty plain line only when the content contains
+no structural characters such as braces, brackets, quotes, or backticks. The
+extracted value is passed to the shared `captcha.NormalizeAnswer` contract.
+
+The provider rejects:
+
+- an empty or refusal response;
+- multiple choices, or prose with no explicit `answer` object;
+- a bare answer wrapped only in a code fence, without the required object;
+- multiple non-empty lines when no answer object is present;
+- control characters, internal whitespace, or an oversized result.
+
+An explicit `{"answer":"..."}` object may be surrounded by harmless decoration
+such as a code fence or trailing prose; only the structured field is used. The
+first valid answer object wins.
+
+The provider does not use confidence claims or chain-of-thought. A model saying
+that it solved the CAPTCHA is not evidence; only a valid answer returned by a
+successful HTTP exchange can be submitted.
 
 ## Request flow
 
@@ -106,8 +144,8 @@ sequenceDiagram
     participant V as answer validator
 
     P->>P: validate challenge and bounds
-    P->>C: ImageQuestion(prompt, MIME, bytes)
-    C->>A: authenticated multimodal request
+    P->>C: prompt, MIME type, image bytes
+    C->>A: authenticated chat-completions request
     A-->>C: bounded response
     C->>C: extract structured answer
     C-->>P: answer text
@@ -115,67 +153,51 @@ sequenceDiagram
     V-->>P: accepted answer
 ```
 
-The endpoint is HTTPS unless a future explicit test-only override is added.
-Normal certificate verification remains enabled. Cross-origin redirects are
-rejected so the authorization header and image cannot be forwarded to another
-origin.
-
-The provider owns a dedicated HTTP client and does not reuse the Luogu session's
-`http.Client`, `http.Transport`, or cookie jar. The API credential is sent only
-in the protocol adapter's authorization mechanism, never in the URL or a
-cookie.
+The provider owns a dedicated HTTP client and does not reuse the Luogu
+session's client, transport, connection pool, or session state. Redirects are
+not followed, so the authorization header and image cannot be forwarded to
+another origin. The API credential is sent only in the authorization header,
+never in the URL.
 
 ## Retry policy
 
-The client may retry only transient transport failures, HTTP 429, and selected
-5xx responses within `max_transport_retries`, using bounded backoff and the
-same challenge image.
+The client may retry transport failures, HTTP 429, and HTTP 500, 502, 503, or
+504 within `max_transport_retries`, using bounded exponential backoff starting
+at 200 ms and capped at 2 seconds. Each retry reuses the same request body and
+challenge image.
 
 It does not:
 
-- repeat a request after invalid model output with a prompt that guesses more
-  aggressively;
-- retry authentication failures;
-- follow an unrelated redirect;
+- retry malformed model output, an empty answer, or an invalid extracted value;
+- retry authentication failures or non-transient HTTP statuses;
+- follow a redirect;
 - submit to Luogu again;
 - reuse an answer for another challenge.
 
-If the CAPTCHA branch remains unsolved, `SubmissionExecutor` stops after its
-single verified retry. The caller can start a new submission operation later.
-
-## Answer handling
-
-The model result must produce exactly one answer. The provider rejects:
-
-- an empty or refusal response;
-- multiple answer candidates;
-- explanatory prose instead of the required structured field;
-- code fences around an otherwise plausible answer;
-- multiple non-empty lines;
-- control characters or an oversized result.
-
-The provider does not use confidence claims or chain-of-thought. A model saying
-that it solved the CAPTCHA is not evidence; only a valid answer returned by a
-successful HTTP exchange can be submitted.
+The total attempt count is `max_transport_retries + 1`. A failure remaining
+after the bound returns `ErrCaptchaRequired`. If the submission CAPTCHA branch
+remains unsolved, `SubmissionExecutor` stops after its own retry bound; the
+caller can start a new submission operation later.
 
 ## Privacy and security
 
 Sending a challenge to an external model is explicit opt-in through provider
-selection. The design must make that egress visible in configuration
-documentation and diagnostics.
+selection. Configuration and diagnostics must make that egress visible.
 
 - The provider sends the image, fixed prompt, model name, and API credential.
-- It does not send the Luogu password, cookie jar, CSRF token, problem ID,
-  source code, or session snapshot.
-- No Luogu cookie jar is attached to the model request.
+- It does not send the Luogu password, session state, request-authentication
+  metadata, problem ID, source code, or session snapshot.
+- No Luogu session state is attached to the model request.
 - It never logs the image, base64 request body, authorization header, raw model
   response, or final answer.
 - Request and response bodies are bounded.
 - The API key exists only as a resolved secret in memory and is redacted from
-  errors.
+  errors. A literal `api_key` is rejected in configuration files.
 - No challenge image is persisted by default after the request completes.
 - External provider retention and training behavior remains outside LGC's
   control and must be described by the chosen service.
+- If challenge images must not leave the machine, use the command provider with
+  a user-supplied local program instead. No local model is bundled.
 
 ## Errors
 
@@ -184,23 +206,28 @@ documentation and diagnostics.
 | Missing endpoint, model, or secret reference | `ErrPlugin` at construction |
 | Secret resolution failure | `ErrPlugin` without revealing the reference value |
 | Request timeout or cancellation | `ErrCaptchaRequired` |
-| TLS, authentication, or non-retryable HTTP failure | `ErrCaptchaRequired` |
+| TLS, authentication, redirect, or non-retryable HTTP failure | `ErrCaptchaRequired` |
 | Response above bound or malformed JSON | `ErrCaptchaRequired` |
 | No single structured answer | `ErrCaptchaRequired` |
 | Invalid or oversized answer text | `ErrCaptchaRequired` |
+| Transient failures exhausted | `ErrCaptchaRequired` with the attempt count |
 
-Provider diagnostics contain the provider ID, safe HTTP status, and retry
-count. They never contain the key, prompt/image body, or raw response.
+Provider diagnostics may include the operation, a safe HTTP status, and the
+attempt count. They never contain the key, prompt/image body, or raw response.
 
-## Tests
+## Test expectations
 
-- The exact challenge MIME type and bytes reach the protocol adapter.
+The package tests cover the implemented subset of these expectations.
+
+- The exact challenge MIME type and bytes reach the request body as a data URI.
+- The request uses the configured model, `temperature: 0`, the output-token
+  bound, disabled thinking, and JSON response mode by default.
 - HTML, multiline, prose, and multiple-answer outputs are rejected.
 - A valid structured answer passes shared validation.
 - API keys are absent from errors, fixtures, logs, and configuration dumps.
 - Transient failures respect the retry bound and cancellation.
-- Authentication failures and cross-origin redirects are not retried.
+- Authentication failures and redirects are not retried.
 - Response size is bounded before decoding.
 - Concurrent calls do not share result state or image buffers.
 - A model failure never triggers an extra Luogu submission.
-- The same provider contract suite passes as for the command provider.
+- The same challenge and answer contract applies as for the command provider.
