@@ -86,12 +86,27 @@ func cloneProviderConfig(source port.ProviderConfig) port.ProviderConfig {
 }
 
 // resolveCaptchaProviderConfig resolves the selected provider's secret
-// references and injects the transient api_key field. The secret never leaves
-// this in-memory provider configuration.
+// references and injects the transient api_key field. A literal api_key
+// supplied in the configuration file is used as-is and takes precedence over
+// api_key_ref. The secret never leaves this in-memory provider configuration.
 func resolveCaptchaProviderConfig(source port.ProviderConfig) (port.ProviderConfig, error) {
 	resolved := cloneProviderConfig(source)
 	if resolved == nil {
 		resolved = make(port.ProviderConfig)
+	}
+
+	if rawKey, present := resolved["api_key"]; present &&
+		len(rawKey) > 0 && strings.TrimSpace(string(rawKey)) != "null" {
+		var key string
+		if err := json.Unmarshal(rawKey, &key); err != nil {
+			return nil, pluginError(
+				"resolve CAPTCHA secret",
+				errors.New("api_key must be a string"),
+			)
+		}
+		if strings.TrimSpace(key) != "" {
+			return resolved, nil
+		}
 	}
 
 	rawReference, present := resolved["api_key_ref"]

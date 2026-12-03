@@ -387,6 +387,9 @@ func applyOverrides(file *File, invocation arguments.Invocation) error {
 			); err != nil {
 				return err
 			}
+			// The command-line reference supersedes a literal key from the
+			// configuration file.
+			delete(providerConfig, "api_key")
 		}
 		if invocation.CaptchaThinkingSet {
 			// The provider field is the inverse: thinking is disabled by

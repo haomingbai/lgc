@@ -370,6 +370,21 @@ func TestResolveCaptchaProviderConfig(t *testing.T) {
 		t.Fatal("source provider configuration was mutated")
 	}
 
+	literal := port.ProviderConfig{
+		"api_key":     json.RawMessage(`"literal-secret"`),
+		"api_key_ref": json.RawMessage(`"env:LGC_TEST_CAPTCHA_KEY_MISSING"`),
+	}
+	resolved, err = resolveCaptchaProviderConfig(literal)
+	if err != nil {
+		t.Fatalf("literal api_key returned error: %v", err)
+	}
+	if err := json.Unmarshal(resolved["api_key"], &apiKey); err != nil {
+		t.Fatalf("decode literal api_key: %v", err)
+	}
+	if apiKey != "literal-secret" {
+		t.Fatalf("literal api_key = %q", apiKey)
+	}
+
 	missing := port.ProviderConfig{
 		"api_key_ref": json.RawMessage(`"env:LGC_TEST_CAPTCHA_KEY_MISSING"`),
 	}

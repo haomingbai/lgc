@@ -37,7 +37,8 @@ The wire protocol is owned by this plugin. The common library depends only on
 |---|---|
 | `endpoint` | Required URL; HTTPS, or HTTP only for a loopback test server; credentials must not be embedded |
 | `model` | Required non-empty provider-specific model identifier |
-| `api_key_ref` | Required secret reference of the form `env:<NAME>`; never a literal key |
+| `api_key` | Optional literal API key; when non-empty it takes precedence over `api_key_ref` |
+| `api_key_ref` | Optional `env:<NAME>` secret reference; required when `api_key` is absent |
 | `timeout` | Required positive duration, including response-body read; generated default `60s` |
 | `max_response_bytes` | Positive bound before JSON decoding; default 65536, maximum 64 MiB |
 | `max_answer_bytes` | Positive bound after answer extraction; default 256, maximum 1 MiB |
@@ -47,15 +48,18 @@ The wire protocol is owned by this plugin. The common library depends only on
 | `json_response` | Boolean; default true |
 | `prompt` | Optional fixed instruction; an empty value uses the built-in prompt |
 
-The command host resolves `api_key_ref` and passes the secret through a
-transient `api_key` field. The plugin does not scan the process environment for
-unrelated variables, and configuration files never contain the resolved key.
-The generated configuration references the `LGC_CAPTCHA_API_KEY` environment
-variable by name; the referenced value is never documented or printed.
+At least one of `api_key` and `api_key_ref` is required. The command host
+resolves `api_key_ref` and passes the secret through a transient `api_key`
+field; a literal `api_key` in the configuration file is used directly. The
+plugin does not scan the process environment for unrelated variables, and
+resolved keys are never written back to configuration. The generated
+configuration references the `LGC_CAPTCHA_API_KEY` environment variable by
+name; the referenced value is never documented or printed.
 
 The generated `config init` document uses an OpenAI-compatible DeepSeek
 endpoint and the `deepseek-flash` model. Change `endpoint`, `model`, and
-`api_key_ref` to target another compatible service.
+`api_key_ref` (or set `api_key` directly) to target another compatible
+service.
 
 ## Internal client seam
 
@@ -192,7 +196,8 @@ selection. Configuration and diagnostics must make that egress visible.
   response, or final answer.
 - Request and response bodies are bounded.
 - The API key exists only as a resolved secret in memory and is redacted from
-  errors. A literal `api_key` is rejected in configuration files.
+  errors. A literal `api_key` may be supplied in configuration files; it is
+  redacted from `config show` output.
 - No challenge image is persisted by default after the request completes.
 - External provider retention and training behavior remains outside LGC's
   control and must be described by the chosen service.
@@ -203,7 +208,7 @@ selection. Configuration and diagnostics must make that egress visible.
 
 | Condition | Error path |
 |---|---|
-| Missing endpoint, model, or secret reference | `ErrPlugin` at construction |
+| Missing endpoint, model, or API credential (literal key or reference) | `ErrPlugin` at construction |
 | Secret resolution failure | `ErrPlugin` without revealing the reference value |
 | Request timeout or cancellation | `ErrCaptchaRequired` |
 | TLS, authentication, redirect, or non-retryable HTTP failure | `ErrCaptchaRequired` |

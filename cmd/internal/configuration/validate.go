@@ -103,18 +103,9 @@ func knownProviderID(providerID string) bool {
 }
 
 func validatePluginConfigs(file File) error {
-	for providerID, providerConfig := range file.PluginConfig {
+	for providerID := range file.PluginConfig {
 		if !knownProviderID(providerID) {
 			return usageError("plugin_config contains unknown provider %q", providerID)
-		}
-		if providerConfig == nil {
-			continue
-		}
-		if _, ok := providerConfig["api_key"]; ok {
-			return usageError(
-				"plugin_config.%s must not contain a literal api_key; use api_key_ref",
-				providerID,
-			)
 		}
 	}
 
@@ -204,13 +195,27 @@ func validateMultimodalCaptchaConfig(providerConfig port.ProviderConfig) error {
 		return usageError("plugin_config.%s.model is required", providerID)
 	}
 
-	secretReference, present, err := decodeConfigString(providerConfig, providerID, "api_key_ref")
+	apiKey, apiKeyPresent, err := decodeConfigString(providerConfig, providerID, "api_key")
 	if err != nil {
 		return err
 	}
-	if !present || !secretReferencePattern.MatchString(secretReference) {
+	if apiKeyPresent && strings.TrimSpace(apiKey) == "" {
+		return usageError("plugin_config.%s.api_key must not be empty", providerID)
+	}
+
+	secretReference, referencePresent, err := decodeConfigString(providerConfig, providerID, "api_key_ref")
+	if err != nil {
+		return err
+	}
+	if referencePresent && !secretReferencePattern.MatchString(secretReference) {
 		return usageError(
 			"plugin_config.%s.api_key_ref must be a secret reference of the form env:NAME",
+			providerID,
+		)
+	}
+	if !apiKeyPresent && !referencePresent {
+		return usageError(
+			"plugin_config.%s requires either a literal api_key or an api_key_ref of the form env:NAME",
 			providerID,
 		)
 	}

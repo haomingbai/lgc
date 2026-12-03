@@ -268,8 +268,8 @@ Rules:
 - A plugin receives only the configuration section addressed to its ID.
 - `plugins.record_update` must be empty in this build; a non-empty value is
   rejected rather than silently ignored.
-- A literal `api_key` in a configuration file is rejected. Secret-bearing
-  fields use `env:<NAME>` references that the command host resolves only for
+- A literal `api_key` may be configured as a convenience. Secret-bearing fields
+  otherwise use `env:<NAME>` references that the command host resolves only for
   the selected provider.
 - Configuration is data, not an interface through which a provider reaches
   command internals.

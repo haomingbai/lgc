@@ -75,6 +75,10 @@ export LGC_CAPTCHA_API_KEY='<api-key>'
 ./lgc login --account '<account>'
 ```
 
+Alternatively, place the key directly in
+`plugin_config.lgc.captcha.multimodal.api_key` in `config.json`; a literal key
+takes precedence over `api_key_ref`, and `lgc config show` still redacts it.
+
 The generic command provider can invoke a user-supplied executable for a local
 or custom recognition service. It receives the challenge image path and must
 print one answer. Configure it explicitly; no executable or model is bundled:

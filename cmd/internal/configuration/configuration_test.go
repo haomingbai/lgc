@@ -314,11 +314,32 @@ func TestPartialProviderConfigurationKeepsDefaults(t *testing.T) {
 	}
 }
 
-func TestLiteralAPIKeyIsRejected(t *testing.T) {
+func TestLiteralAPIKeyIsAccepted(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
 			"lgc.captcha.multimodal": {"api_key": "secret-value"}
+		}
+	}`)
+	configurationValue, err := readConfiguration(t, arguments.Invocation{
+		Command:       arguments.CommandLogin,
+		ConfigPath:    path,
+		ConfigPathSet: true,
+	})
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	providerConfig := configurationValue.PluginConfig[captchamultimodal.ProviderID]
+	if key := decodeStringValue(t, providerConfig, "api_key"); key != "secret-value" {
+		t.Fatalf("api_key = %q", key)
+	}
+}
+
+func TestLiteralAPIKeyTypeIsValidated(t *testing.T) {
+	isolateEnvironment(t)
+	path := writeConfigurationFile(t, `{
+		"plugin_config": {
+			"lgc.captcha.multimodal": {"api_key": 42}
 		}
 	}`)
 	_, err := readConfiguration(t, arguments.Invocation{
@@ -327,6 +348,44 @@ func TestLiteralAPIKeyIsRejected(t *testing.T) {
 		ConfigPathSet: true,
 	})
 	if err == nil || !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("error = %v, want ErrUsage", err)
+	}
+}
+
+func TestCaptchaAPIKeyEnvOverridesLiteralKey(t *testing.T) {
+	isolateEnvironment(t)
+	path := writeConfigurationFile(t, `{
+		"plugin_config": {
+			"lgc.captcha.multimodal": {"api_key": "literal-secret"}
+		}
+	}`)
+	configurationValue, err := readConfiguration(t, arguments.Invocation{
+		Command:             arguments.CommandLogin,
+		ConfigPath:          path,
+		ConfigPathSet:       true,
+		CaptchaAPIKeyEnv:    "LGC_OVERRIDE_KEY",
+		CaptchaAPIKeyEnvSet: true,
+	})
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	providerConfig := configurationValue.PluginConfig[captchamultimodal.ProviderID]
+	if _, present := providerConfig["api_key"]; present {
+		t.Fatal("--captcha-api-key-env should supersede a literal api_key")
+	}
+	if reference := decodeStringValue(t, providerConfig, "api_key_ref"); reference != "env:LGC_OVERRIDE_KEY" {
+		t.Fatalf("api_key_ref = %q", reference)
+	}
+}
+
+func TestMultimodalCaptchaRequiresCredential(t *testing.T) {
+	isolateEnvironment(t)
+	file := DefaultFile()
+	file.PluginConfig[captchamultimodal.ProviderID] = port.ProviderConfig{
+		"endpoint": json.RawMessage(`"https://example.test/chat/completions"`),
+		"model":    json.RawMessage(`"model-name"`),
+	}
+	if err := validateFile(file); err == nil || !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("error = %v, want ErrUsage", err)
 	}
 }

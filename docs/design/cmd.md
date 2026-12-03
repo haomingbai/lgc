@@ -377,16 +377,20 @@ for that provider rather than replacing the whole default object.
 
 ### Secrets and provider configuration
 
-A secret is never stored literally in configuration. The supported reference
-form is `env:<NAME>`.
+A secret may be stored literally in configuration as a convenience, but the
+`env:<NAME>` reference form remains the recommended option.
 
-- `plugin_config.<id>.api_key` is rejected in a configuration file. The host
-  injects a transient `api_key` only after resolving `api_key_ref`.
-- The resource generator resolves the selected CAPTCHA provider's references
-  when it opens that provider. A missing, empty, or invalid referenced variable
-  fails before network work with the plugin error category.
+- `plugin_config.<id>.api_key` may contain a literal API key. When both
+  `api_key` and `api_key_ref` are present, the literal key takes precedence and
+  no environment lookup is performed.
+- `plugin_config.<id>.api_key_ref` holds an `env:<NAME>` reference. The
+  resource generator resolves the selected CAPTCHA provider's references when
+  it opens that provider. A missing, empty, or invalid referenced variable
+  fails before network work with the plugin error category unless a literal
+  `api_key` is configured.
 - Resolved secrets are never written back to configuration. `config show`
-  removes any `api_key` field and does not resolve `env:` references.
+  removes any `api_key` field, whether literal or resolved, and does not
+  resolve `env:` references.
 - Provider configuration is plain data. Providers do not read the main
   configuration file or scan the process environment for unrelated secrets.
 
@@ -722,7 +726,7 @@ Package-level tests cover the command pipeline:
 - the argument reader accepts options before or after the command, enforces the
   one-source rule, validates required operands, and rejects conflicting login
   input;
-- the configuration reader applies defaults, rejects unknown fields and
+- the configuration reader applies defaults, rejects unknown fields, accepts
   literal `api_key` values, merges partial provider configuration, and honors
   command-line precedence;
 - resource generation validates provider registration, reads source once, and

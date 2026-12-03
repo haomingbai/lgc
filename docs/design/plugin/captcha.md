@@ -102,6 +102,9 @@ multimodal provider:
 }
 ```
 
+Set `api_key` directly instead of `api_key_ref` to keep the credential in the
+configuration file; the host redacts it from `config show` output.
+
 The external-command provider uses the same selection mechanism:
 
 ```json
