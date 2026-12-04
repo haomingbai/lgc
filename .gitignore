@@ -4,6 +4,7 @@
 # Local test coverage output
 coverage.out
 coverage.html
+/coverage/
 *.prof
 *.test
 

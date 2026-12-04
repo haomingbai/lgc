@@ -12,12 +12,13 @@
 # does not instrument select statements, and it only sees conditions; unused
 # functions without conditions are reported by go test -cover instead.
 #
-# Usage: tools/gobco-coverage.sh [-min PERCENT]
+# Usage: tools/gobco-coverage.sh [-min PERCENT] [-list] [-csv PATH]
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 MINIMUM=0
 LIST=0
+CSV=
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -29,6 +30,11 @@ while [ $# -gt 0 ]; do
 	-list)
 		LIST=1
 		shift
+		;;
+	-csv)
+		[ $# -ge 2 ] || { echo "gobco-coverage: -csv requires a value" >&2; exit 2; }
+		CSV=$2
+		shift 2
 		;;
 	-h|--help)
 		sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
@@ -93,6 +99,12 @@ TOTAL=0
 FAILURES=0
 PACKAGE_COUNT=0
 
+# The CSV form feeds tools/coverage-summary.sh. Each line is
+# import-path|covered-branches|total-branches.
+if [ -n "$CSV" ]; then
+	: > "$CSV"
+fi
+
 while IFS='|' read -r import_path directory; do
 	case "$import_path" in
 	*/tools|*/tools/*) continue ;;
@@ -113,6 +125,9 @@ while IFS='|' read -r import_path directory; do
 	set -- $line
 	package_covered=$1
 	package_total=$2
+	if [ -n "$CSV" ]; then
+		printf '%s|%s|%s\n' "$import_path" "$package_covered" "$package_total" >> "$CSV"
+	fi
 	if [ "$LIST" -eq 1 ]; then
 		printf '%s\n' "$output" |
 			awk -v prefix="  $import_path: " \

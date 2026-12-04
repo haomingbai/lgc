@@ -17,15 +17,29 @@ Building requires Go 1.22 or newer. The Makefile wraps the commands used by CI:
 | `make check` | Runs formatting, vet, and tests |
 | `make statement-coverage` | Runs tests with a count profile and prints statement coverage |
 | `make coverage` | Runs statement coverage and gobco branch coverage |
+| `make coverage-summary` | Writes the combined statement/branch Markdown report and applies the branch gate |
 | `make branch-coverage` | Prints branch coverage per package with uncovered conditions listed |
 | `make branch-gate` | Fails when gobco branch coverage is below the CI threshold |
 
-CI runs the formatting check, `go vet`, the race-enabled test suite, statement
-coverage, and the branch gate on every push to `main` and every pull request.
-Two Go versions are tested: the module's minimum (`1.22.x`) and the current
-stable release. The branch gate is 90%, below the current repository level so
+CI runs the formatting check and `go vet` once, then builds and runs the
+race-enabled test suite on Linux and macOS with both Go versions: the module's
+minimum (`1.22.x`) and the current stable release. A separate matrix
+cross-compiles the CLI for Linux, macOS, and Windows on `amd64` and `arm64`
+and uploads each binary as a build artifact. Windows binaries are compile
+checked; the behavioral suite runs on Linux and macOS because several tests
+assert Unix permission bits and execute a `/bin/sh` helper.
+
+The coverage job runs on Linux and writes `coverage/coverage-summary.md` with
+statement coverage from Go's profile and branch coverage from gobco. The
+report is appended to the GitHub Actions job summary and uploaded with
+`coverage.out`. The branch gate is 90%, below the current repository level so
 that unrelated refactors can land without churn, but high enough to catch a
 real regression.
+
+Pushing a `v*` tag after all jobs pass creates a GitHub release with generated
+notes. The release carries no binary assets: GitHub attaches the generated
+source tarball and zip for the tag automatically, and the cross-compiled
+binaries remain CI build artifacts.
 
 ## Coverage policy
 

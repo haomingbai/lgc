@@ -139,9 +139,10 @@ The repository uses a small Makefile so local commands and CI run the same
 checks:
 
 ```sh
-make check    # gofmt, go vet, and go test
-make race     # go test -race ./...
-make coverage # statement coverage plus gobco branch coverage
+make check            # gofmt, go vet, and go test
+make race             # go test -race ./...
+make coverage         # statement coverage plus gobco branch coverage
+make coverage-summary # combined Markdown report with the branch gate
 make branch-gate
 ```
 

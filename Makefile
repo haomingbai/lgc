@@ -4,7 +4,7 @@ GO ?= go
 # prevents tooling code from counting toward product coverage.
 COVER_PACKAGES = $(shell $(GO) list ./... | grep -v '/tools/' | paste -sd, -)
 
-.PHONY: all build test race vet fmt check statement-coverage coverage branch-coverage branch-gate clean
+.PHONY: all build test race vet fmt check statement-coverage coverage coverage-summary branch-coverage branch-gate clean
 
 all: check test build
 
@@ -36,6 +36,11 @@ statement-coverage:
 coverage: statement-coverage
 	@./tools/gobco-coverage.sh
 
+# coverage-summary writes the combined Markdown report used by CI and applies
+# the same branch gate.
+coverage-summary:
+	@./tools/coverage-summary.sh -min 90
+
 branch-coverage:
 	@./tools/gobco-coverage.sh -list
 
@@ -45,3 +50,4 @@ branch-gate:
 
 clean:
 	rm -f lgc coverage.out
+	rm -rf coverage
