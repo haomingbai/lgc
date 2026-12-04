@@ -51,13 +51,17 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      # The minimum Go version is exercised on Linux. Race-enabled Go 1.22
+      # test binaries fail at startup on current macOS runners while stable
+      # passes, so macOS is tested with the current stable release.
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-        go:
-          - "1.22.x"
-          - stable
+        include:
+          - os: ubuntu-latest
+            go: "1.22.x"
+          - os: ubuntu-latest
+            go: stable
+          - os: macos-latest
+            go: stable
 
     steps:
       - name: Check out repository
@@ -79,7 +83,7 @@ jobs:
           go test -race ./... 2>&1 | tee test.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
-            grep -E '^(--- FAIL:|FAIL[[:space:]]|panic:|WARNING: DATA RACE)|^[[:space:]]+[^[:space:]]+\.go:[0-9]+:' test.log |
+            grep -E '^(--- FAIL:|FAIL[[:space:]]|panic:|fatal error:|runtime:|WARNING: DATA RACE|signal:|dyld:|fork/exec|SIGILL|SIGSEGV)|^[[:space:]]+[^[:space:]]+\.go:[0-9]+:' test.log |
               head -10 |
               while IFS= read -r line; do
                 echo "::error::$line"

@@ -22,12 +22,14 @@ Building requires Go 1.22 or newer. The Makefile wraps the commands used by CI:
 | `make branch-gate` | Fails when gobco branch coverage is below the CI threshold |
 
 CI runs the formatting check and `go vet` once, then builds and runs the
-race-enabled test suite on Linux and macOS with both Go versions: the module's
-minimum (`1.22.x`) and the current stable release. A separate matrix
-cross-compiles the CLI for Linux, macOS, and Windows on `amd64` and `arm64`
-and uploads each binary as a build artifact. Windows binaries are compile
-checked; the behavioral suite runs on Linux and macOS because several tests
-assert Unix permission bits and execute a `/bin/sh` helper.
+race-enabled test suite on Linux with both Go versions: the module's minimum
+(`1.22.x`) and the current stable release. macOS runs the suite with the
+stable release because race-enabled Go 1.22 test binaries fail at startup on
+current macOS runners. A separate matrix cross-compiles the CLI for Linux,
+macOS, and Windows on `amd64` and `arm64` and uploads each binary as a build
+artifact. Windows binaries are compile checked; the behavioral suite runs on
+Linux and macOS because several tests assert Unix permission bits and execute
+a `/bin/sh` helper.
 
 The coverage job runs on Linux and writes `coverage/coverage-summary.md` with
 statement coverage from Go's profile and branch coverage from gobco. The
