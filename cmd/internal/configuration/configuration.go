@@ -3,14 +3,9 @@
 package configuration
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -19,7 +14,6 @@ import (
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/platform"
 	"github.com/haomingbai/lgc/lib/port"
-	captchacommand "github.com/haomingbai/lgc/plugin/captcha/command"
 	captchamultimodal "github.com/haomingbai/lgc/plugin/captcha/multimodal"
 	problemhttp "github.com/haomingbai/lgc/plugin/problem/http"
 	sessionfile "github.com/haomingbai/lgc/plugin/sessionstore/file"
@@ -217,221 +211,6 @@ func EffectiveFile(configurationValue Configuration) File {
 	return file
 }
 
-func resolvePath(invocation arguments.Invocation) (string, error) {
-	if invocation.ConfigPathSet {
-		if strings.TrimSpace(invocation.ConfigPath) == "" {
-			return "", usageError("configuration path must not be empty")
-		}
-		return invocation.ConfigPath, nil
-	}
-	return DefaultPath()
-}
-
-// loadFile reads and strictly decodes one configuration file. A missing
-// default file is reported as an absent value; a missing explicit file is an
-// error.
-func loadFile(path string, explicit bool) (File, bool, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			if explicit {
-				return File{}, false, domain.Wrap(
-					domain.ErrUsage,
-					fmt.Sprintf("read configuration %s", path),
-					err,
-				)
-			}
-			return File{}, false, nil
-		}
-		return File{}, false, domain.Wrap(
-			domain.ErrUsage,
-			fmt.Sprintf("read configuration %s", path),
-			err,
-		)
-	}
-
-	file := DefaultFile()
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&file); err != nil {
-		return File{}, false, domain.Wrap(
-			domain.ErrUsage,
-			fmt.Sprintf("parse configuration %s", path),
-			err,
-		)
-	}
-	var trailing json.RawMessage
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return File{}, false, domain.Wrap(
-			domain.ErrUsage,
-			fmt.Sprintf("parse configuration %s", path),
-			errors.New("unexpected trailing data"),
-		)
-	}
-	mergeDefaultProviderConfigs(data, &file)
-	return file, true, nil
-}
-
-// mergeDefaultProviderConfigs merges each explicitly supplied provider
-// configuration object over its built-in defaults. Encoding/json replaces a
-// whole map value when the document supplies one, so a partial provider
-// document would otherwise discard the defaults for its omitted fields.
-func mergeDefaultProviderConfigs(data []byte, file *File) {
-	var document struct {
-		PluginConfig map[string]json.RawMessage `json:"plugin_config"`
-	}
-	if err := json.Unmarshal(data, &document); err != nil {
-		return
-	}
-	defaults := DefaultFile().PluginConfig
-	for providerID, raw := range document.PluginConfig {
-		value := strings.TrimSpace(string(raw))
-		if value == "" || value == "null" {
-			file.PluginConfig[providerID] = nil
-			continue
-		}
-		var overrides map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &overrides); err != nil {
-			continue
-		}
-		merged := make(port.ProviderConfig, len(defaults[providerID])+len(overrides))
-		for key, defaultValue := range defaults[providerID] {
-			merged[key] = defaultValue
-		}
-		for key, override := range overrides {
-			merged[key] = override
-		}
-		if file.PluginConfig == nil {
-			file.PluginConfig = make(map[string]port.ProviderConfig)
-		}
-		file.PluginConfig[providerID] = merged
-	}
-}
-
-func applyOverrides(file *File, invocation arguments.Invocation) error {
-	if invocation.ProfileSet {
-		file.Profile = invocation.Profile
-	}
-	if invocation.RequestTimeoutSet {
-		file.RequestTimeout = invocation.RequestTimeout.String()
-	}
-	if invocation.JudgeTimeoutSet {
-		file.JudgeTimeout = invocation.JudgeTimeout.String()
-	}
-	if invocation.PollIntervalSet {
-		file.PollInterval = invocation.PollInterval.String()
-	}
-	if invocation.AccountSet {
-		file.Account = invocation.Account
-	}
-	if invocation.LanguageSet {
-		file.Language = invocation.Language
-	}
-	if invocation.CaptchaRetriesSet {
-		file.CaptchaRetries = invocation.CaptchaRetries
-	}
-	if invocation.CaptchaProviderSet {
-		file.Plugins.Captcha = invocation.CaptchaProvider
-	}
-
-	captchaProvider := file.Plugins.Captcha
-	commandOverrides := invocation.CaptchaCommandSet || invocation.CaptchaArgsSet
-	multimodalOverrides := invocation.CaptchaEndpointSet ||
-		invocation.CaptchaModelSet ||
-		invocation.CaptchaAPIKeyEnvSet ||
-		invocation.CaptchaThinkingSet
-	if commandOverrides || multimodalOverrides {
-		if commandOverrides && captchaProvider != captchacommand.ProviderID {
-			return usageError(
-				"--captcha-command and --captcha-arg require CAPTCHA provider %q",
-				captchacommand.ProviderID,
-			)
-		}
-		if multimodalOverrides && captchaProvider != captchamultimodal.ProviderID {
-			return usageError(
-				"--captcha-endpoint, --captcha-model, --captcha-api-key-env, and "+
-					"--captcha-thinking require CAPTCHA provider %q",
-				captchamultimodal.ProviderID,
-			)
-		}
-
-		providerConfig := file.PluginConfig[captchaProvider]
-		if providerConfig == nil {
-			providerConfig = make(port.ProviderConfig)
-		}
-		if invocation.CaptchaCommandSet {
-			if err := setStringField(providerConfig, "executable", invocation.CaptchaCommand); err != nil {
-				return err
-			}
-		}
-		if invocation.CaptchaArgsSet {
-			if err := setJSONField(providerConfig, "args", invocation.CaptchaArgs); err != nil {
-				return err
-			}
-		}
-		if invocation.CaptchaEndpointSet {
-			if err := setStringField(providerConfig, "endpoint", invocation.CaptchaEndpoint); err != nil {
-				return err
-			}
-		}
-		if invocation.CaptchaModelSet {
-			if err := setStringField(providerConfig, "model", invocation.CaptchaModel); err != nil {
-				return err
-			}
-		}
-		if invocation.CaptchaAPIKeyEnvSet {
-			if err := setStringField(
-				providerConfig,
-				"api_key_ref",
-				"env:"+invocation.CaptchaAPIKeyEnv,
-			); err != nil {
-				return err
-			}
-			// The command-line reference supersedes a literal key from the
-			// configuration file.
-			delete(providerConfig, "api_key")
-		}
-		if invocation.CaptchaThinkingSet {
-			// The provider field is the inverse: thinking is disabled by
-			// default and only enabled explicitly.
-			if err := setJSONField(providerConfig, "disable_thinking", !invocation.CaptchaThinking); err != nil {
-				return err
-			}
-			if invocation.CaptchaThinking {
-				// Thinking consumes the output budget before the final JSON
-				// answer is emitted; the fast default is too small for it.
-				if err := setJSONField(providerConfig, "max_output_tokens", thinkingOutputTokens); err != nil {
-					return err
-				}
-			}
-		}
-		if file.PluginConfig == nil {
-			file.PluginConfig = make(map[string]port.ProviderConfig)
-		}
-		file.PluginConfig[captchaProvider] = providerConfig
-	}
-
-	return nil
-}
-
-func setStringField(providerConfig port.ProviderConfig, key, value string) error {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encode provider field %s: %w", key, err)
-	}
-	providerConfig[key] = encoded
-	return nil
-}
-
-func setJSONField(providerConfig port.ProviderConfig, key string, value any) error {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("encode provider field %s: %w", key, err)
-	}
-	providerConfig[key] = encoded
-	return nil
-}
-
 func finalize(file File, path string, raw *File) (Configuration, error) {
 	if err := validateFile(file); err != nil {
 		return Configuration{}, err
@@ -496,62 +275,6 @@ func defaultSessionDir() (string, error) {
 		return "", domain.Wrap(domain.ErrUsage, "resolve session directory", err)
 	}
 	return directory, nil
-}
-
-func defaultPluginConfigs() map[string]port.ProviderConfig {
-	stringValue := func(value string) json.RawMessage {
-		encoded, _ := json.Marshal(value)
-		return encoded
-	}
-	intValue := func(value int) json.RawMessage {
-		encoded, _ := json.Marshal(value)
-		return encoded
-	}
-	return map[string]port.ProviderConfig{
-		captchamultimodal.ProviderID: {
-			"endpoint":              stringValue("https://api.deepseek.com/chat/completions"),
-			"model":                 stringValue("deepseek-flash"),
-			"api_key_ref":           stringValue("env:LGC_CAPTCHA_API_KEY"),
-			"timeout":               stringValue("60s"),
-			"max_response_bytes":    intValue(65536),
-			"max_answer_bytes":      intValue(256),
-			"max_output_tokens":     intValue(128),
-			"max_transport_retries": intValue(1),
-			"disable_thinking":      json.RawMessage("true"),
-		},
-		sessionfile.ProviderID: {
-			"root": stringValue(""),
-		},
-		problemhttp.ProviderID: {
-			"max_response_bytes": intValue(defaultMaxResponseBytes),
-		},
-	}
-}
-
-func cloneFile(file File) File {
-	file.PluginConfig = cloneProviderConfigs(file.PluginConfig)
-	return file
-}
-
-func cloneProviderConfigs(
-	source map[string]port.ProviderConfig,
-) map[string]port.ProviderConfig {
-	if source == nil {
-		return nil
-	}
-	cloned := make(map[string]port.ProviderConfig, len(source))
-	for providerID, providerConfig := range source {
-		if providerConfig == nil {
-			cloned[providerID] = nil
-			continue
-		}
-		copied := make(port.ProviderConfig, len(providerConfig))
-		for key, value := range providerConfig {
-			copied[key] = append(json.RawMessage(nil), value...)
-		}
-		cloned[providerID] = copied
-	}
-	return cloned
 }
 
 func usageError(format string, args ...any) error {
