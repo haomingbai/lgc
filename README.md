@@ -141,7 +141,7 @@ checks:
 ```sh
 make check    # gofmt, go vet, and go test
 make race     # go test -race ./...
-make coverage # statement coverage plus branch coverage
+make coverage # statement coverage plus gobco branch coverage
 make branch-gate
 ```
 
@@ -155,16 +155,19 @@ go test -race ./...
 go test ./... -coverpkg="$(go list ./... | grep -v '/tools/' | paste -sd, -)" \
   -covermode=count -coverprofile=coverage.out
 go tool cover -func=coverage.out
-go run ./tools/branchcover -profile coverage.out -root .
+./tools/gobco-coverage.sh
 ```
 
 Go's coverage profile measures statements and basic blocks, not branch
-outcomes. `tools/branchcover` derives branch-body coverage from the same
-profile: both arms of an `if`, every `switch` and `select` clause, and every
-loop body. It deliberately does not treat `&&`/`||` operands or a loop's
-zero-iteration path as separate branches. The tool is a development package
-and is excluded from the measured package set. CI enforces the branch gate;
-see [`docs/engineering.md`](docs/engineering.md) for the policy and threshold.
+outcomes. Branch coverage is measured by [gobco](https://github.com/rillig/gobco),
+pinned as a development dependency in `go.mod`. gobco v1.3.4 does not honour
+build constraints, so `tools/gobco-coverage.sh` stages a copy of the module and
+removes files the current platform would not build before running gobco per
+package. The script aggregates the per-package `Branch coverage` lines and
+enforces the gate. gobco counts each condition's true and false outcome and
+does not instrument `select`; statement coverage is still required to detect
+unused functions. See [`docs/engineering.md`](docs/engineering.md) for the
+policy and threshold.
 
 Behavioral tests live next to the packages under `cmd/internal`, `lib`, and
 `plugin`. [`cmd/lgc/main_test.go`](cmd/lgc/main_test.go) and
