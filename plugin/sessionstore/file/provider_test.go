@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/haomingbai/lgc/lib/domain"
@@ -145,7 +146,11 @@ func TestConfigStrict(t *testing.T) {
 
 func TestDefaultRoot(t *testing.T) {
 	stateHome := t.TempDir()
+	home := t.TempDir()
+	localAppData := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateHome)
+	t.Setenv("HOME", home)
+	t.Setenv("LOCALAPPDATA", localAppData)
 	store, err := NewStore(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
@@ -153,7 +158,22 @@ func TestDefaultRoot(t *testing.T) {
 	if err := store.Save(context.Background(), "default", []byte("snapshot")); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	path := filepath.Join(stateHome, "lgc", "sessions", "default.json")
+	var path string
+	switch runtime.GOOS {
+	case "windows":
+		path = filepath.Join(localAppData, "lgc", "sessions", "default.json")
+	case "darwin":
+		path = filepath.Join(
+			home,
+			"Library",
+			"Application Support",
+			"lgc",
+			"sessions",
+			"default.json",
+		)
+	default:
+		path = filepath.Join(stateHome, "lgc", "sessions", "default.json")
+	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("default envelope missing at %s: %v", path, err)
 	}

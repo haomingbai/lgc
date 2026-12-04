@@ -73,7 +73,19 @@ jobs:
         run: go build ./...
 
       - name: Test with race detector
-        run: go test -race ./...
+        shell: bash
+        run: |
+          set +e
+          go test -race ./... 2>&1 | tee test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            grep -E '^(--- FAIL:|FAIL[[:space:]]|panic:|WARNING: DATA RACE)|^[[:space:]]+[^[:space:]]+\.go:[0-9]+:' test.log |
+              head -10 |
+              while IFS= read -r line; do
+                echo "::error::$line"
+              done
+          fi
+          exit "$code"
 
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})

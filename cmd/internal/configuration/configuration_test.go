@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ type isolatedEnvironment struct {
 	configDirectory string
 	stateDirectory  string
 	homeDirectory   string
+	roamingAppData  string
+	localAppData    string
 }
 
 func isolateEnvironment(t *testing.T) isolatedEnvironment {
@@ -27,11 +30,50 @@ func isolateEnvironment(t *testing.T) isolatedEnvironment {
 		configDirectory: t.TempDir(),
 		stateDirectory:  t.TempDir(),
 		homeDirectory:   t.TempDir(),
+		roamingAppData:  t.TempDir(),
+		localAppData:    t.TempDir(),
 	}
 	t.Setenv("XDG_CONFIG_HOME", environment.configDirectory)
 	t.Setenv("XDG_STATE_HOME", environment.stateDirectory)
 	t.Setenv("HOME", environment.homeDirectory)
+	t.Setenv("APPDATA", environment.roamingAppData)
+	t.Setenv("LOCALAPPDATA", environment.localAppData)
 	return environment
+}
+
+// expectedConfigDirectory mirrors the documented per-platform policy so the
+// default-path assertions hold on every platform CI tests.
+func (environment isolatedEnvironment) expectedConfigDirectory() string {
+	switch runtime.GOOS {
+	case "windows":
+		return filepath.Join(environment.roamingAppData, "lgc")
+	case "darwin":
+		return filepath.Join(
+			environment.homeDirectory,
+			"Library",
+			"Application Support",
+			"lgc",
+		)
+	default:
+		return filepath.Join(environment.configDirectory, "lgc")
+	}
+}
+
+func (environment isolatedEnvironment) expectedSessionDirectory() string {
+	switch runtime.GOOS {
+	case "windows":
+		return filepath.Join(environment.localAppData, "lgc", "sessions")
+	case "darwin":
+		return filepath.Join(
+			environment.homeDirectory,
+			"Library",
+			"Application Support",
+			"lgc",
+			"sessions",
+		)
+	default:
+		return filepath.Join(environment.stateDirectory, "lgc", "sessions")
+	}
 }
 
 func writeConfigurationFile(t *testing.T, content string) string {
@@ -87,7 +129,7 @@ func TestReadUsesDefaultsWhenDefaultFileIsMissing(t *testing.T) {
 	if configurationValue.CaptchaRetries != 2 {
 		t.Fatalf("captcha retries = %d", configurationValue.CaptchaRetries)
 	}
-	wantSessionDirectory := filepath.Join(environment.stateDirectory, "lgc", "sessions")
+	wantSessionDirectory := environment.expectedSessionDirectory()
 	if configurationValue.SessionDir != wantSessionDirectory {
 		t.Fatalf("session directory = %q, want %q", configurationValue.SessionDir, wantSessionDirectory)
 	}
@@ -124,7 +166,7 @@ func TestDefaultPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DefaultPath returned error: %v", err)
 	}
-	want := filepath.Join(environment.configDirectory, "lgc", "config.json")
+	want := filepath.Join(environment.expectedConfigDirectory(), "config.json")
 	if path != want {
 		t.Fatalf("path = %q, want %q", path, want)
 	}

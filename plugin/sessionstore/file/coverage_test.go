@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,6 +184,11 @@ func TestCoverageFileStoreDefaultRootFailure(t *testing.T) {
 }
 
 func TestCoverageFileStoreRejectsUnresolvableRoot(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		// Darwin still resolves the path of a removed working directory, so
+		// filepath.Abs cannot be made to fail this way.
+		t.Skip("deleted working directories stay resolvable on macOS")
+	}
 	original, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("Getwd: %v", err)
