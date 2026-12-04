@@ -128,26 +128,51 @@ results.
 cmd/       CLI entry point and four-stage command pipeline
 lib/       domain values, provider ports, and core workflows
 plugin/    bundled CAPTCHA, problem-loader, and session-store providers
+tools/     development-only tooling (branch-coverage measurement)
 tests/     unit-test suites and shared harness
-docs/      design and upstream API documentation
+docs/      design, engineering, and upstream API documentation
 ```
 
 ## Development
 
+The repository uses a small Makefile so local commands and CI run the same
+checks:
+
 ```sh
-go test ./...
-go test -race ./...
-go vet ./...
-go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
-go tool cover -func=coverage.out
+make check    # gofmt, go vet, and go test
+make race     # go test -race ./...
+make coverage # statement coverage plus branch coverage
+make branch-gate
 ```
 
+The equivalent direct commands are:
+
+```sh
+gofmt -l .
+go vet ./...
+go test ./...
+go test -race ./...
+go test ./... -coverpkg="$(go list ./... | grep -v '/tools/' | paste -sd, -)" \
+  -covermode=count -coverprofile=coverage.out
+go tool cover -func=coverage.out
+go run ./tools/branchcover -profile coverage.out -root .
+```
+
+Go's coverage profile measures statements and basic blocks, not branch
+outcomes. `tools/branchcover` derives branch-body coverage from the same
+profile: both arms of an `if`, every `switch` and `select` clause, and every
+loop body. It deliberately does not treat `&&`/`||` operands or a loop's
+zero-iteration path as separate branches. The tool is a development package
+and is excluded from the measured package set. CI enforces the branch gate;
+see [`docs/engineering.md`](docs/engineering.md) for the policy and threshold.
+
 Behavioral tests live next to the packages under `cmd/internal`, `lib`, and
-`plugin`. [`cmd/lgc/main_test.go`](cmd/lgc/main_test.go) contains an end-to-end
-CLI test with a fake Luogu server covering config writing, login, anonymous
-problem fetch, the submission CAPTCHA branch and retry wiring, judge polling
-and timeout/no-wait contracts, command-line precedence, and file/string/stdin
-source input. The `tests/unit/functional` and
+`plugin`. [`cmd/lgc/main_test.go`](cmd/lgc/main_test.go) and
+[`cmd/lgc/cli_e2e_test.go`](cmd/lgc/cli_e2e_test.go) contain an end-to-end CLI
+test with a fake Luogu server covering config writing, login, anonymous problem
+fetch, the submission CAPTCHA branch and retry wiring, judge polling and
+timeout/no-wait contracts, command-line precedence, and file/string/stdin source
+input. The `tests/unit/functional` and
 `tests/unit/regression` suites provide the shared category harness and
 currently contain no cases. See [tests/unit/README.md](tests/unit/README.md).
 

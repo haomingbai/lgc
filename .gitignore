@@ -3,6 +3,11 @@
 
 # Local test coverage output
 coverage.out
+coverage.html
+*.prof
+*.test
 
-# Local binary built by the README quick start
+# Local binaries built by the README quick start
 /lgc
+/lgc.exe
+dist/

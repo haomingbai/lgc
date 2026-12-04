@@ -47,11 +47,14 @@ go test ./...
 go test ./tests/unit/...
 go test ./tests/unit/functional
 go test ./tests/unit/regression
-go test ./... -coverpkg=./... -covermode=atomic -coverprofile=coverage.out
-go tool cover -func=coverage.out
+make coverage        # statement coverage plus branch-body coverage
+make branch-gate     # enforce the CI branch threshold
 ```
 
-Live upstream verification is not part of the checked-in test tree. The
+`make coverage` uses a count profile and reports both metrics. The branch
+metric is derived by `tools/branchcover`; see
+[`docs/engineering.md`](../../docs/engineering.md) for its definition and
+limits. Live upstream verification is not part of the checked-in test tree. The
 release was manually verified on 2026-12-04 for password login with the
 multimodal CAPTCHA provider, anonymous problem JSON fetch, and a `P1001` C++20
 O2 submission reaching `Accepted 10/10`; the account and record ID are omitted.
