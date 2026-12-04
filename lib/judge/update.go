@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/haomingbai/lgc/lib/domain"
@@ -56,7 +57,16 @@ func parseRecordUpdate(update RecordUpdate) (recordPatch, error) {
 		return recordPatch{}, errMissingRID
 	}
 	patch := recordPatch{rid: rid}
-	for key, raw := range update.Fields {
+	// Fields is a map, but aliases such as "detail" and "judgeResult" may both
+	// be present. Sorting the keys gives every payload one fixed merge order:
+	// later keys override fields supplied by earlier ones.
+	keys := make([]string, 0, len(update.Fields))
+	for key := range update.Fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		raw := update.Fields[key]
 		value := bytes.TrimSpace(raw)
 		if len(value) == 0 {
 			continue
