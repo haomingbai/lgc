@@ -11,6 +11,7 @@ import (
 	"github.com/haomingbai/lgc/lib/captcha"
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
+	"github.com/haomingbai/lgc/plugin/internal/pluginutil"
 )
 
 const (
@@ -19,18 +20,24 @@ const (
 	// APIVersion is the extension API version implemented by this provider.
 	APIVersion = 1
 
-	defaultPrompt          = `Transcribe the characters shown in this CAPTCHA image exactly. Reply with only a JSON object of the form {"answer":"<text>"} and nothing else.`
-	defaultResponseBytes   = int64(64 << 10)
-	defaultAnswerBytes     = captcha.DefaultMaxAnswerBytes
-	defaultOutputTokens    = 128
-	maxResponseBytesLimit  = 64 << 20
-	maxAnswerBytesLimit    = 1 << 20
-	maxOutputTokensLimit   = 4096
-	maxTransportRetriesCap = 10
-	maxChallengeImageBytes = 8 << 20
-	maxDiscardBytes        = int64(4 << 10)
-	backoffBase            = 200 * time.Millisecond
-	backoffCap             = 2 * time.Second
+	defaultEndpoint         = "https://api.deepseek.com/chat/completions"
+	defaultModel            = "deepseek-flash"
+	defaultAPIKeyRef        = "env:LGC_CAPTCHA_API_KEY"
+	defaultTimeout          = 60 * time.Second
+	defaultTimeoutString    = "60s"
+	defaultPrompt           = `Transcribe the characters shown in this CAPTCHA image exactly. Reply with only a JSON object of the form {"answer":"<text>"} and nothing else.`
+	defaultResponseBytes    = int64(64 << 10)
+	defaultAnswerBytes      = captcha.DefaultMaxAnswerBytes
+	defaultOutputTokens     = 128
+	defaultTransportRetries = 1
+	maxResponseBytesLimit   = 64 << 20
+	maxAnswerBytesLimit     = 1 << 20
+	maxOutputTokensLimit    = 4096
+	maxTransportRetriesCap  = 10
+	maxChallengeImageBytes  = 8 << 20
+	maxDiscardBytes         = int64(4 << 10)
+	backoffBase             = 200 * time.Millisecond
+	backoffCap              = 2 * time.Second
 )
 
 // Config contains the multimodal CAPTCHA provider settings.
@@ -73,10 +80,32 @@ func (p *Provider) Register(ctx context.Context, registrar port.Registrar) error
 	if registrar == nil {
 		return domain.Wrap(domain.ErrPlugin, operation, errors.New("registrar is nil"))
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	return registrar.RegisterCaptcha(p.Descriptor(), NewSolver)
+}
+
+// ValidateConfig checks the structure, value bounds, and credential syntax of
+// providerConfig without requiring secret environment variables to be populated.
+func (*Provider) ValidateConfig(providerConfig port.ProviderConfig) error {
+	return validateConfig(providerConfig)
+}
+
+// DefaultConfig returns the default non-secret configuration for the multimodal
+// CAPTCHA solver.
+func (*Provider) DefaultConfig() port.ProviderConfig {
+	return port.ProviderConfig{
+		"endpoint":              pluginutil.MarshalRaw(defaultEndpoint),
+		"model":                 pluginutil.MarshalRaw(defaultModel),
+		"api_key_ref":           pluginutil.MarshalRaw(defaultAPIKeyRef),
+		"timeout":               pluginutil.MarshalRaw(defaultTimeoutString),
+		"max_response_bytes":    pluginutil.MarshalRaw(defaultResponseBytes),
+		"max_answer_bytes":      pluginutil.MarshalRaw(defaultAnswerBytes),
+		"max_output_tokens":     pluginutil.MarshalRaw(defaultOutputTokens),
+		"max_transport_retries": pluginutil.MarshalRaw(defaultTransportRetries),
+		"disable_thinking":      pluginutil.MarshalRaw(true),
+	}
 }
 
 // NewSolver opens one configured multimodal solver.
@@ -85,7 +114,7 @@ func NewSolver(
 	providerConfig port.ProviderConfig,
 ) (port.CaptchaSolver, error) {
 	const operation = "captcha multimodal open"
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return nil, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	config, err := decodeConfig(providerConfig)
@@ -123,21 +152,7 @@ func (s *Solver) Solve(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if len(challenge.Image) == 0 {
-		return "", domain.Wrap(
-			domain.ErrCaptchaRequired,
-			operation,
-			errors.New("challenge image is empty"),
-		)
-	}
-	if len(challenge.Image) > maxChallengeImageBytes {
-		return "", domain.Wrap(
-			domain.ErrCaptchaRequired,
-			operation,
-			errors.New("challenge image exceeds the supported bound"),
-		)
-	}
-	mediaType, err := imageMediaType(challenge.MediaType)
+	mediaType, err := validateChallenge(challenge)
 	if err != nil {
 		return "", domain.Wrap(domain.ErrCaptchaRequired, operation, err)
 	}
@@ -154,7 +169,7 @@ func (s *Solver) Solve(
 	for attempt := 0; attempt < totalAttempts; attempt++ {
 		if attempt > 0 {
 			if err := waitBackoff(runCtx, attempt); err != nil {
-				return "", domain.Wrap(domain.ErrCaptchaRequired, operation, contextCause(ctx, runCtx))
+				return "", domain.Wrap(domain.ErrCaptchaRequired, operation, pluginutil.ContextCause(ctx, runCtx))
 			}
 		}
 		answer, retryable, err := s.attempt(runCtx, body)
@@ -163,7 +178,7 @@ func (s *Solver) Solve(
 		}
 		lastErr = err
 		if runCtx.Err() != nil {
-			return "", domain.Wrap(domain.ErrCaptchaRequired, operation, contextCause(ctx, runCtx))
+			return "", domain.Wrap(domain.ErrCaptchaRequired, operation, pluginutil.ContextCause(ctx, runCtx))
 		}
 		if !retryable {
 			return "", domain.Wrap(domain.ErrCaptchaRequired, operation, err)
@@ -176,14 +191,19 @@ func (s *Solver) Solve(
 	)
 }
 
-func contextError(ctx context.Context) error {
-	if ctx == nil {
-		return nil
+func validateChallenge(challenge domain.CaptchaChallenge) (string, error) {
+	if len(challenge.Image) == 0 {
+		return "", errors.New("challenge image is empty")
 	}
-	return ctx.Err()
+	if len(challenge.Image) > maxChallengeImageBytes {
+		return "", errors.New("challenge image exceeds the supported bound")
+	}
+	return imageMediaType(challenge.MediaType)
 }
 
 var (
-	_ port.Provider      = (*Provider)(nil)
-	_ port.CaptchaSolver = (*Solver)(nil)
+	_ port.Provider              = (*Provider)(nil)
+	_ port.ConfigValidator       = (*Provider)(nil)
+	_ port.DefaultConfigProvider = (*Provider)(nil)
+	_ port.CaptchaSolver         = (*Solver)(nil)
 )

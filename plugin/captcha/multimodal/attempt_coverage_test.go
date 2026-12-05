@@ -101,21 +101,6 @@ func TestCoverageWaitBackoffHonorsContext(t *testing.T) {
 	}
 }
 
-func TestCoverageContextCausePrecedence(t *testing.T) {
-	parentCtx, parentCancel := context.WithCancel(context.Background())
-	parentCancel()
-	runCtx, runCancel := context.WithTimeout(context.Background(), time.Hour)
-	defer runCancel()
-
-	if err := contextCause(parentCtx, runCtx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("contextCause(parent canceled) = %v, want parent error", err)
-	}
-
-	if err := contextCause(context.Background(), parentCtx); !errors.Is(err, context.Canceled) {
-		t.Fatalf("contextCause(run canceled) = %v, want run error", err)
-	}
-}
-
 func TestCoverageExtractAnswerForms(t *testing.T) {
 	accepted := map[string]string{
 		"object":        `{"answer":"a1b2"}`,

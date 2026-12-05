@@ -14,6 +14,7 @@ import (
 
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
+	"github.com/haomingbai/lgc/plugin/internal/pluginutil"
 )
 
 const (
@@ -57,10 +58,24 @@ func (p *Provider) Register(ctx context.Context, registrar port.Registrar) error
 	if registrar == nil {
 		return domain.Wrap(domain.ErrPlugin, operation, errors.New("registrar is nil"))
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	return registrar.RegisterProblemLoader(p.Descriptor(), NewLoader)
+}
+
+// ValidateConfig checks the structure and bounds of providerConfig.
+func (*Provider) ValidateConfig(providerConfig port.ProviderConfig) error {
+	_, err := decodeConfig(providerConfig)
+	return err
+}
+
+// DefaultConfig returns the default non-secret configuration for the HTTP
+// problem loader.
+func (*Provider) DefaultConfig() port.ProviderConfig {
+	return port.ProviderConfig{
+		"max_response_bytes": pluginutil.MarshalRaw(defaultMaxResponseBytes),
+	}
 }
 
 // NewLoader opens one configured problem loader.
@@ -70,7 +85,7 @@ func NewLoader(
 	providerConfig port.ProviderConfig,
 ) (port.ProblemLoader, error) {
 	const operation = "problem loader open"
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return nil, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	if requester == nil {
@@ -89,6 +104,10 @@ type Loader struct {
 	requester port.AuthorizedRequester
 }
 
+type baseURLProvider interface {
+	BaseURL() string
+}
+
 // Load fetches and parses one problem statement.
 func (l *Loader) Load(
 	ctx context.Context,
@@ -98,15 +117,31 @@ func (l *Loader) Load(
 	if err := validateProblemID(problemID); err != nil {
 		return domain.Problem{}, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return domain.Problem{}, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
+	response, err := l.fetchProblem(ctx, problemID)
+	if err != nil {
+		return domain.Problem{}, err
+	}
+	payload, err := l.decodeProblemEnvelope(response)
+	if err != nil {
+		return domain.Problem{}, err
+	}
+	return convertProblem(problemID, payload)
+}
+
+func (l *Loader) fetchProblem(
+	ctx context.Context,
+	problemID string,
+) (port.AuthorizedResponse, error) {
+	const operation = "problem load"
 
 	header := http.Header{}
 	header.Set("Accept", "application/json, text/plain, */*")
 	header.Set("X-Lentille-Request", "content-only")
 	header.Set("X-Requested-With", "XMLHttpRequest")
-	header.Set("Referer", luoguReferer)
+	header.Set("Referer", l.referer())
 
 	response, err := l.requester.Do(ctx, port.AuthorizedRequest{
 		Method: http.MethodGet,
@@ -114,35 +149,50 @@ func (l *Loader) Load(
 		Header: header,
 	})
 	if err != nil {
-		return domain.Problem{}, domain.Wrap(domain.ErrPlugin, operation, err)
+		return port.AuthorizedResponse{}, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 
 	switch response.StatusCode {
 	case http.StatusOK:
-		// Continue below.
+		return response, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return domain.Problem{}, domain.Wrap(
+		return port.AuthorizedResponse{}, domain.Wrap(
 			domain.ErrUnauthenticated,
 			operation,
 			fmt.Errorf("upstream returned status %d", response.StatusCode),
 		)
 	default:
-		return domain.Problem{}, domain.Wrap(
+		return port.AuthorizedResponse{}, domain.Wrap(
 			domain.ErrMalformedUpstream,
 			operation,
 			fmt.Errorf("upstream returned status %d", response.StatusCode),
 		)
 	}
+}
+
+func (l *Loader) referer() string {
+	if provider, ok := l.requester.(baseURLProvider); ok {
+		if baseURL := strings.TrimSpace(provider.BaseURL()); baseURL != "" {
+			return strings.TrimRight(baseURL, "/") + "/"
+		}
+	}
+	return luoguReferer
+}
+
+func (l *Loader) decodeProblemEnvelope(
+	response port.AuthorizedResponse,
+) (*problemPayload, error) {
+	const operation = "problem load"
 
 	if int64(len(response.Body)) > l.config.MaxResponseBytes {
-		return domain.Problem{}, domain.Wrap(
+		return nil, domain.Wrap(
 			domain.ErrMalformedUpstream,
 			operation,
 			errors.New("upstream response exceeds the configured bound"),
 		)
 	}
 	if isHTML(response.Header, response.Body) {
-		return domain.Problem{}, domain.Wrap(
+		return nil, domain.Wrap(
 			domain.ErrMalformedUpstream,
 			operation,
 			errors.New("upstream returned HTML instead of problem JSON"),
@@ -151,35 +201,34 @@ func (l *Loader) Load(
 
 	var envelope problemEnvelope
 	if err := json.Unmarshal(response.Body, &envelope); err != nil {
-		return domain.Problem{}, domain.Wrap(
+		return nil, domain.Wrap(
 			domain.ErrMalformedUpstream,
 			operation,
 			errors.New("upstream response is not valid problem JSON"),
 		)
 	}
 	if envelope.Status == http.StatusUnauthorized || envelope.Status == http.StatusForbidden {
-		return domain.Problem{}, domain.Wrap(
+		return nil, domain.Wrap(
 			domain.ErrUnauthenticated,
 			operation,
 			fmt.Errorf("upstream status %d", envelope.Status),
 		)
 	}
 	if envelope.Status != http.StatusOK {
-		return domain.Problem{}, domain.Wrap(
+		return nil, domain.Wrap(
 			domain.ErrMalformedUpstream,
 			operation,
 			fmt.Errorf("upstream envelope status %d", envelope.Status),
 		)
 	}
 	if envelope.Data.Problem == nil {
-		return domain.Problem{}, domain.Wrap(
+		return nil, domain.Wrap(
 			domain.ErrMalformedUpstream,
 			operation,
 			errors.New("upstream response has no problem data"),
 		)
 	}
-
-	return convertProblem(problemID, envelope.Data.Problem)
+	return envelope.Data.Problem, nil
 }
 
 func convertProblem(problemID string, payload *problemPayload) (domain.Problem, error) {
@@ -263,6 +312,9 @@ func validateProblemID(problemID string) error {
 	if problemID == "" {
 		return errors.New("problem ID is required")
 	}
+	if problemID == "." || problemID == ".." {
+		return fmt.Errorf("problem ID %q must not be a path traversal segment", problemID)
+	}
 	if len(problemID) > maxProblemIDBytes {
 		return errors.New("problem ID is too long")
 	}
@@ -309,20 +361,11 @@ type problemPayload struct {
 
 func decodeConfig(providerConfig port.ProviderConfig) (Config, error) {
 	config := Config{MaxResponseBytes: defaultMaxResponseBytes}
-	if len(providerConfig) == 0 {
-		return config, nil
-	}
-	raw, err := json.Marshal(providerConfig)
-	if err != nil {
-		return Config{}, fmt.Errorf("encode provider configuration: %w", err)
-	}
 	var wire struct {
 		MaxResponseBytes *int64 `json:"max_response_bytes"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&wire); err != nil {
-		return Config{}, fmt.Errorf("decode provider configuration: %w", err)
+	if err := pluginutil.DecodeStrict(providerConfig, &wire); err != nil {
+		return Config{}, err
 	}
 	if wire.MaxResponseBytes != nil {
 		if *wire.MaxResponseBytes <= 0 {
@@ -336,14 +379,9 @@ func decodeConfig(providerConfig port.ProviderConfig) (Config, error) {
 	return config, nil
 }
 
-func contextError(ctx context.Context) error {
-	if ctx == nil {
-		return nil
-	}
-	return ctx.Err()
-}
-
 var (
-	_ port.Provider      = (*Provider)(nil)
-	_ port.ProblemLoader = (*Loader)(nil)
+	_ port.Provider              = (*Provider)(nil)
+	_ port.ConfigValidator       = (*Provider)(nil)
+	_ port.DefaultConfigProvider = (*Provider)(nil)
+	_ port.ProblemLoader         = (*Loader)(nil)
 )

@@ -2,20 +2,17 @@
 package file
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/platform"
 	"github.com/haomingbai/lgc/lib/port"
+	"github.com/haomingbai/lgc/plugin/internal/pluginutil"
 )
 
 const (
@@ -58,10 +55,24 @@ func (p *Provider) Register(ctx context.Context, registrar port.Registrar) error
 	if registrar == nil {
 		return domain.Wrap(domain.ErrPlugin, operation, errors.New("registrar is nil"))
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	return registrar.RegisterSessionStore(p.Descriptor(), NewStore)
+}
+
+// ValidateConfig checks the structure and values of providerConfig.
+func (*Provider) ValidateConfig(providerConfig port.ProviderConfig) error {
+	_, err := decodeConfig(providerConfig)
+	return err
+}
+
+// DefaultConfig returns the default non-secret configuration for the file
+// session store.
+func (*Provider) DefaultConfig() port.ProviderConfig {
+	return port.ProviderConfig{
+		"root": pluginutil.MarshalRaw(""),
+	}
 }
 
 // NewStore opens one configured session store.
@@ -91,7 +102,7 @@ func openStore(
 	fallbackRoot string,
 ) (port.SessionStore, error) {
 	const operation = "session store open"
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return nil, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	config, err := decodeConfig(providerConfig)
@@ -134,10 +145,10 @@ func (s *Store) Load(
 	profile string,
 ) ([]byte, bool, error) {
 	const operation = "session store load"
-	if err := validateProfile(profile); err != nil {
+	if err := domain.ValidateProfile(profile); err != nil {
 		return nil, false, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return nil, false, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	envelope, err := os.ReadFile(s.path(profile))
@@ -147,7 +158,7 @@ func (s *Store) Load(
 		}
 		return nil, false, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return nil, false, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	return envelope, true, nil
@@ -156,10 +167,10 @@ func (s *Store) Load(
 // Save atomically replaces one profile envelope.
 func (s *Store) Save(ctx context.Context, profile string, envelope []byte) error {
 	const operation = "session store save"
-	if err := validateProfile(profile); err != nil {
+	if err := domain.ValidateProfile(profile); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	if err := s.ensureRoot(); err != nil {
@@ -193,7 +204,7 @@ func (s *Store) Save(ctx context.Context, profile string, envelope []byte) error
 	if err := temporary.Close(); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	if err := os.Rename(temporaryPath, s.path(profile)); err != nil {
@@ -207,10 +218,10 @@ func (s *Store) Save(ctx context.Context, profile string, envelope []byte) error
 // Delete removes one profile envelope idempotently.
 func (s *Store) Delete(ctx context.Context, profile string) error {
 	const operation = "session store delete"
-	if err := validateProfile(profile); err != nil {
+	if err := domain.ValidateProfile(profile); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
-	if err := contextError(ctx); err != nil {
+	if err := pluginutil.ContextError(ctx); err != nil {
 		return domain.Wrap(domain.ErrPlugin, operation, err)
 	}
 	if err := os.Remove(s.path(profile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -246,47 +257,24 @@ func syncDirectory(path string) {
 	_ = directory.Close()
 }
 
-var profilePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
-
-func validateProfile(profile string) error {
-	if !profilePattern.MatchString(profile) {
-		return errors.New("profile name must match [A-Za-z0-9._-]{1,64}")
-	}
-	if profile == "." || profile == ".." {
-		return errors.New("profile name must not be a directory reference")
-	}
-	return nil
-}
-
 func defaultRoot() (string, error) {
 	return platform.SessionDir("lgc")
 }
 
 func decodeConfig(providerConfig port.ProviderConfig) (Config, error) {
 	var config Config
-	if len(providerConfig) == 0 {
-		return config, nil
+	if err := pluginutil.DecodeStrict(providerConfig, &config); err != nil {
+		return Config{}, err
 	}
-	raw, err := json.Marshal(providerConfig)
-	if err != nil {
-		return Config{}, fmt.Errorf("encode provider configuration: %w", err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&config); err != nil {
-		return Config{}, fmt.Errorf("decode provider configuration: %w", err)
+	if strings.ContainsRune(config.Root, 0) {
+		return Config{}, errors.New("session root contains an invalid character")
 	}
 	return config, nil
 }
 
-func contextError(ctx context.Context) error {
-	if ctx == nil {
-		return nil
-	}
-	return ctx.Err()
-}
-
 var (
-	_ port.Provider     = (*Provider)(nil)
-	_ port.SessionStore = (*Store)(nil)
+	_ port.Provider              = (*Provider)(nil)
+	_ port.ConfigValidator       = (*Provider)(nil)
+	_ port.DefaultConfigProvider = (*Provider)(nil)
+	_ port.SessionStore          = (*Store)(nil)
 )

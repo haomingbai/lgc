@@ -295,17 +295,22 @@ func TestChildEnvironmentIsIsolated(t *testing.T) {
 }
 
 func TestImageExtension(t *testing.T) {
-	if got := imageExtension("image/jpeg"); got != ".jpg" {
-		t.Errorf("imageExtension(jpeg) = %q", got)
+	cases := []struct {
+		mediaType string
+		want      string
+	}{
+		{"image/jpeg", ".jpg"},
+		{"image/jpeg; charset=binary", ".jpg"},
+		{"image/png", ".png"},
+		{"image/webp", ".webp"},
+		{"image/gif", ".gif"},
+		{"image/bmp", ""},
+		{"text/html", ""},
 	}
-	if got := imageExtension("image/jpeg; charset=binary"); got != ".jpg" {
-		t.Errorf("imageExtension(parameterized jpeg) = %q", got)
-	}
-	if got := imageExtension("image/png"); got != "" {
-		t.Errorf("imageExtension(png) = %q, want extensionless", got)
-	}
-	if got := imageExtension("text/html"); got != "" {
-		t.Errorf("imageExtension(html) = %q", got)
+	for _, tc := range cases {
+		if got := imageExtension(tc.mediaType); got != tc.want {
+			t.Errorf("imageExtension(%q) = %q, want %q", tc.mediaType, got, tc.want)
+		}
 	}
 }
 

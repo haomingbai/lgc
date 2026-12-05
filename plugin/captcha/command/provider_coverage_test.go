@@ -117,9 +117,34 @@ func TestCoverageNewSolverRejectsCancelledContext(t *testing.T) {
 	}
 }
 
-func TestCoverageContextErrorNil(t *testing.T) {
-	if err := contextError(nil); err != nil {
-		t.Fatalf("contextError(nil) = %v, want nil", err)
+func TestCoverageProviderValidateAndDefaultConfig(t *testing.T) {
+	provider := NewProvider()
+	if defaults := provider.DefaultConfig(); defaults != nil {
+		t.Fatalf("DefaultConfig() = %v, want nil", defaults)
+	}
+
+	valid := testConfig(t, map[string]any{
+		"executable":       "/definitely/nonexistent/solver",
+		"args":             []any{"--file", "{image}"},
+		"working_dir":      "/definitely/nonexistent/dir",
+		"timeout":          "10s",
+		"max_stdout_bytes": 1024,
+		"max_stderr_bytes": 1024,
+		"env_allowlist":    []any{"PATH"},
+	})
+	if err := provider.ValidateConfig(valid); err != nil {
+		t.Fatalf("ValidateConfig(valid schema) = %v, want nil", err)
+	}
+
+	if err := provider.ValidateConfig(nil); err == nil {
+		t.Fatal("ValidateConfig(nil) accepted empty config")
+	}
+	if err := provider.ValidateConfig(testConfig(t, map[string]any{
+		"executable": "/bin/sh",
+		"args":       []any{"{image}"},
+		"unknown":    true,
+	})); err == nil {
+		t.Fatal("ValidateConfig accepted unknown field")
 	}
 }
 

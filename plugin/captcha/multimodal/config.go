@@ -1,18 +1,34 @@
 package multimodal
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
-	"time"
 
 	"github.com/haomingbai/lgc/lib/port"
+	"github.com/haomingbai/lgc/plugin/internal/pluginutil"
 )
+
+var secretReferencePattern = regexp.MustCompile(`^env:[A-Za-z_][A-Za-z0-9_]*$`)
+
+type configWire struct {
+	Endpoint            string               `json:"endpoint"`
+	Model               string               `json:"model"`
+	APIKeyRef           *string              `json:"api_key_ref"`
+	APIKey              *string              `json:"api_key"`
+	Timeout             *pluginutil.Duration `json:"timeout"`
+	MaxResponseBytes    *int64               `json:"max_response_bytes"`
+	MaxAnswerBytes      *int                 `json:"max_answer_bytes"`
+	MaxOutputTokens     *int                 `json:"max_output_tokens"`
+	MaxTransportRetries *int                 `json:"max_transport_retries"`
+	DisableThinking     *bool                `json:"disable_thinking"`
+	JSONResponse        *bool                `json:"json_response"`
+	Prompt              string               `json:"prompt"`
+}
 
 func resolveAPIKey(config Config) (string, error) {
 	if strings.TrimSpace(config.APIKey) != "" {
@@ -40,59 +56,40 @@ func resolveAPIKey(config Config) (string, error) {
 	return value, nil
 }
 
-type durationConfig struct {
-	time.Duration
-}
-
-func (d *durationConfig) UnmarshalJSON(data []byte) error {
-	var text string
-	if err := json.Unmarshal(data, &text); err != nil {
-		return errors.New(`duration must be a string such as "60s"`)
-	}
-	parsed, err := time.ParseDuration(text)
-	if err != nil {
-		return fmt.Errorf("invalid duration: %w", err)
-	}
-	d.Duration = parsed
-	return nil
-}
-
 func decodeConfig(providerConfig port.ProviderConfig) (Config, error) {
-	var wire struct {
-		Endpoint            string         `json:"endpoint"`
-		Model               string         `json:"model"`
-		APIKeyRef           string         `json:"api_key_ref"`
-		APIKey              string         `json:"api_key"`
-		Timeout             durationConfig `json:"timeout"`
-		MaxResponseBytes    *int64         `json:"max_response_bytes"`
-		MaxAnswerBytes      *int           `json:"max_answer_bytes"`
-		MaxOutputTokens     *int           `json:"max_output_tokens"`
-		MaxTransportRetries *int           `json:"max_transport_retries"`
-		DisableThinking     *bool          `json:"disable_thinking"`
-		JSONResponse        *bool          `json:"json_response"`
-		Prompt              string         `json:"prompt"`
+	config, _, err := decodeConfigDocument(providerConfig, true)
+	return config, err
+}
+
+func validateConfig(providerConfig port.ProviderConfig) error {
+	_, wire, err := decodeConfigDocument(providerConfig, false)
+	if err != nil {
+		return err
 	}
-	if len(providerConfig) > 0 {
-		raw, err := json.Marshal(providerConfig)
-		if err != nil {
-			return Config{}, fmt.Errorf("encode provider configuration: %w", err)
-		}
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&wire); err != nil {
-			return Config{}, fmt.Errorf("decode provider configuration: %w", err)
-		}
+	return validateCredentials(wire.APIKey, wire.APIKeyRef)
+}
+
+func decodeConfigDocument(
+	providerConfig port.ProviderConfig,
+	requireTimeout bool,
+) (Config, configWire, error) {
+	var wire configWire
+	if err := pluginutil.DecodeStrict(providerConfig, &wire); err != nil {
+		return Config{}, configWire{}, err
 	}
 
 	config := Config{
 		Endpoint:        wire.Endpoint,
 		Model:           strings.TrimSpace(wire.Model),
-		APIKeyRef:       wire.APIKeyRef,
-		APIKey:          wire.APIKey,
-		Timeout:         wire.Timeout.Duration,
 		DisableThinking: true,
 		JSONResponse:    true,
 		Prompt:          wire.Prompt,
+	}
+	if wire.APIKeyRef != nil {
+		config.APIKeyRef = *wire.APIKeyRef
+	}
+	if wire.APIKey != nil {
+		config.APIKey = *wire.APIKey
 	}
 	if wire.DisableThinking != nil {
 		config.DisableThinking = *wire.DisableThinking
@@ -100,59 +97,121 @@ func decodeConfig(providerConfig port.ProviderConfig) (Config, error) {
 	if wire.JSONResponse != nil {
 		config.JSONResponse = *wire.JSONResponse
 	}
+	if err := validateCoreFields(&config, wire.Timeout, requireTimeout); err != nil {
+		return Config{}, configWire{}, err
+	}
+	if err := applyBounds(&config, wire); err != nil {
+		return Config{}, configWire{}, err
+	}
+	return config, wire, nil
+}
+
+func validateCoreFields(
+	config *Config,
+	timeout *pluginutil.Duration,
+	requireTimeout bool,
+) error {
 	if strings.TrimSpace(config.Endpoint) == "" {
-		return Config{}, errors.New("endpoint is required")
+		return errors.New("endpoint is required")
 	}
 	if err := validateEndpoint(config.Endpoint); err != nil {
-		return Config{}, err
+		return err
 	}
 	if config.Model == "" {
-		return Config{}, errors.New("model is required")
+		return errors.New("model is required")
 	}
-	if config.Timeout <= 0 {
-		return Config{}, errors.New("timeout must be a positive duration")
+	if timeout == nil {
+		if requireTimeout {
+			return errors.New("timeout must be a positive duration")
+		}
+		config.Timeout = defaultTimeout
+		return nil
 	}
+	if timeout.Duration <= 0 {
+		return errors.New("timeout must be a positive duration")
+	}
+	config.Timeout = timeout.Duration
+	return nil
+}
 
-	config.MaxResponseBytes = defaultResponseBytes
-	if wire.MaxResponseBytes != nil {
-		if *wire.MaxResponseBytes <= 0 {
-			return Config{}, errors.New("max_response_bytes must be positive")
-		}
-		if *wire.MaxResponseBytes > maxResponseBytesLimit {
-			return Config{}, errors.New("max_response_bytes is unreasonably large")
-		}
-		config.MaxResponseBytes = *wire.MaxResponseBytes
+func applyBounds(config *Config, wire configWire) error {
+	var err error
+	config.MaxResponseBytes, err = validateInt64Bound(
+		wire.MaxResponseBytes,
+		defaultResponseBytes,
+		maxResponseBytesLimit,
+		"max_response_bytes",
+	)
+	if err != nil {
+		return err
 	}
-	config.MaxAnswerBytes = defaultAnswerBytes
-	if wire.MaxAnswerBytes != nil {
-		if *wire.MaxAnswerBytes <= 0 {
-			return Config{}, errors.New("max_answer_bytes must be positive")
-		}
-		if *wire.MaxAnswerBytes > maxAnswerBytesLimit {
-			return Config{}, errors.New("max_answer_bytes is unreasonably large")
-		}
-		config.MaxAnswerBytes = *wire.MaxAnswerBytes
+	config.MaxAnswerBytes, err = validateIntBound(
+		wire.MaxAnswerBytes,
+		defaultAnswerBytes,
+		maxAnswerBytesLimit,
+		"max_answer_bytes",
+	)
+	if err != nil {
+		return err
 	}
-	config.MaxOutputTokens = defaultOutputTokens
-	if wire.MaxOutputTokens != nil {
-		if *wire.MaxOutputTokens <= 0 {
-			return Config{}, errors.New("max_output_tokens must be positive")
-		}
-		if *wire.MaxOutputTokens > maxOutputTokensLimit {
-			return Config{}, errors.New("max_output_tokens is unreasonably large")
-		}
-		config.MaxOutputTokens = *wire.MaxOutputTokens
+	config.MaxOutputTokens, err = validateIntBound(
+		wire.MaxOutputTokens,
+		defaultOutputTokens,
+		maxOutputTokensLimit,
+		"max_output_tokens",
+	)
+	if err != nil {
+		return err
 	}
 	if wire.MaxTransportRetries != nil {
 		if *wire.MaxTransportRetries < 0 {
-			return Config{}, errors.New("max_transport_retries must not be negative")
+			return errors.New("max_transport_retries must not be negative")
 		}
 		if *wire.MaxTransportRetries > maxTransportRetriesCap {
-			return Config{}, errors.New("max_transport_retries is unreasonably large")
+			return errors.New("max_transport_retries is unreasonably large")
 		}
 		config.MaxTransportRetries = *wire.MaxTransportRetries
 	}
-	return config, nil
+	return nil
+}
+
+func validateInt64Bound(value *int64, defaultValue, limit int64, field string) (int64, error) {
+	if value == nil {
+		return defaultValue, nil
+	}
+	if *value <= 0 {
+		return 0, fmt.Errorf("%s must be positive", field)
+	}
+	if *value > limit {
+		return 0, fmt.Errorf("%s is unreasonably large", field)
+	}
+	return *value, nil
+}
+
+func validateIntBound(value *int, defaultValue, limit int, field string) (int, error) {
+	if value == nil {
+		return defaultValue, nil
+	}
+	if *value <= 0 {
+		return 0, fmt.Errorf("%s must be positive", field)
+	}
+	if *value > limit {
+		return 0, fmt.Errorf("%s is unreasonably large", field)
+	}
+	return *value, nil
+}
+
+func validateCredentials(apiKey, apiKeyRef *string) error {
+	if apiKey != nil && strings.TrimSpace(*apiKey) == "" {
+		return errors.New("api_key must not be empty")
+	}
+	if apiKeyRef != nil && !secretReferencePattern.MatchString(*apiKeyRef) {
+		return errors.New("api_key_ref must be a secret reference of the form env:NAME")
+	}
+	if apiKey == nil && apiKeyRef == nil {
+		return errors.New("either api_key or api_key_ref is required")
+	}
+	return nil
 }
 
 func validateEndpoint(raw string) error {

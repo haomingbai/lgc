@@ -273,3 +273,75 @@ func TestLoadMapsEnvelopeAuthError(t *testing.T) {
 		t.Fatalf("error = %v, want ErrUnauthenticated", err)
 	}
 }
+
+func TestLoadRejectsDotSegments(t *testing.T) {
+	loader := newLoader(t, &recordingRequester{})
+	for _, problemID := range []string{".", ".."} {
+		if _, err := loader.Load(context.Background(), problemID); !errors.Is(err, domain.ErrPlugin) {
+			t.Errorf("Load(%q) error = %v, want ErrPlugin", problemID, err)
+		}
+	}
+}
+
+type baseURLRequester struct {
+	recordingRequester
+	baseURL string
+}
+
+func (r *baseURLRequester) BaseURL() string {
+	return r.baseURL
+}
+
+func TestLoadRefererUsesRequesterBaseURL(t *testing.T) {
+	cases := []struct {
+		name    string
+		baseURL string
+		want    string
+	}{
+		{"custom host", "https://mirror.example.test", "https://mirror.example.test/"},
+		{"trailing slash", "https://mirror.example.test///", "https://mirror.example.test/"},
+		{"empty fallback", "   ", luoguReferer},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			requester := &baseURLRequester{
+				recordingRequester: recordingRequester{
+					response: port.AuthorizedResponse{
+						StatusCode: http.StatusOK,
+						Body:       []byte(problemJSON),
+					},
+				},
+				baseURL: tc.baseURL,
+			}
+			if _, err := newLoader(t, requester).Load(context.Background(), "P1001"); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := requester.request.Header.Get("Referer"); got != tc.want {
+				t.Fatalf("Referer = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProviderValidateAndDefaultConfig(t *testing.T) {
+	provider := NewProvider()
+	defaults := provider.DefaultConfig()
+	if defaults == nil {
+		t.Fatal("DefaultConfig() returned nil")
+	}
+	if got := string(defaults["max_response_bytes"]); got != "4194304" {
+		t.Fatalf("DefaultConfig()[max_response_bytes] = %s, want 4194304", got)
+	}
+	if err := provider.ValidateConfig(defaults); err != nil {
+		t.Fatalf("ValidateConfig(DefaultConfig()): %v", err)
+	}
+	if err := provider.ValidateConfig(nil); err != nil {
+		t.Fatalf("ValidateConfig(nil): %v", err)
+	}
+	if err := provider.ValidateConfig(testConfig(t, map[string]any{"max_response_bytes": 0})); err == nil {
+		t.Fatal("ValidateConfig accepted zero max_response_bytes")
+	}
+	if err := provider.ValidateConfig(testConfig(t, map[string]any{"unknown": 1})); err == nil {
+		t.Fatal("ValidateConfig accepted unknown field")
+	}
+}

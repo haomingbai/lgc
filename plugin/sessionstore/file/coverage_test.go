@@ -173,6 +173,35 @@ func TestCoverageFileStoreRootSelection(t *testing.T) {
 	if _, err := NewStore(ctx, testConfig(t, map[string]any{"root": "bad\x00root"})); !errors.Is(err, domain.ErrPlugin) {
 		t.Fatalf("NewStore(NUL root) error = %v, want ErrPlugin", err)
 	}
+	if _, err := NewStoreWithRoot(ctx, nil, "bad\x00fallback"); !errors.Is(err, domain.ErrPlugin) {
+		t.Fatalf("NewStoreWithRoot(NUL fallback) error = %v, want ErrPlugin", err)
+	}
+}
+
+func TestCoverageFileStoreValidateAndDefaultConfig(t *testing.T) {
+	provider := NewProvider()
+	defaults := provider.DefaultConfig()
+	if defaults == nil {
+		t.Fatal("DefaultConfig() returned nil")
+	}
+	if string(defaults["root"]) != `""` {
+		t.Fatalf("DefaultConfig()[root] = %s, want empty JSON string", defaults["root"])
+	}
+	if err := provider.ValidateConfig(defaults); err != nil {
+		t.Fatalf("ValidateConfig(DefaultConfig()): %v", err)
+	}
+	if err := provider.ValidateConfig(nil); err != nil {
+		t.Fatalf("ValidateConfig(nil): %v", err)
+	}
+	if err := provider.ValidateConfig(testConfig(t, map[string]any{"root": "bad\x00root"})); err == nil {
+		t.Fatal("ValidateConfig accepted NUL byte in root")
+	}
+	if err := provider.ValidateConfig(testConfig(t, map[string]any{"unknown": true})); err == nil {
+		t.Fatal("ValidateConfig accepted unknown field")
+	}
+
+	// syncDirectory is best-effort and must ignore missing directories.
+	syncDirectory(filepath.Join(t.TempDir(), "does-not-exist"))
 }
 
 func TestCoverageFileStoreDefaultRootFailure(t *testing.T) {

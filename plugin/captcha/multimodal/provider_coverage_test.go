@@ -120,9 +120,108 @@ func TestCoverageNewSolverRejectsCancelledContext(t *testing.T) {
 	}
 }
 
-func TestCoverageContextErrorNil(t *testing.T) {
-	if err := contextError(nil); err != nil {
-		t.Fatalf("contextError(nil) = %v, want nil", err)
+func TestCoverageProviderValidateAndDefaultConfig(t *testing.T) {
+	provider := NewProvider()
+	defaults := provider.DefaultConfig()
+	if defaults == nil {
+		t.Fatal("DefaultConfig() returned nil")
+	}
+
+	const envName = "LGC_CAPTCHA_API_KEY"
+	previous, present := os.LookupEnv(envName)
+	_ = os.Unsetenv(envName)
+	t.Cleanup(func() {
+		if present {
+			_ = os.Setenv(envName, previous)
+			return
+		}
+		_ = os.Unsetenv(envName)
+	})
+
+	// DefaultConfig must validate cleanly even when the referenced secret env var is unset.
+	if err := provider.ValidateConfig(defaults); err != nil {
+		t.Fatalf("ValidateConfig(DefaultConfig()): %v", err)
+	}
+
+	decoded, err := decodeConfig(defaults)
+	if err != nil {
+		t.Fatalf("decodeConfig(DefaultConfig()): %v", err)
+	}
+	if decoded.Endpoint != defaultEndpoint ||
+		decoded.Model != defaultModel ||
+		decoded.APIKeyRef != defaultAPIKeyRef ||
+		decoded.Timeout != defaultTimeout ||
+		decoded.MaxResponseBytes != defaultResponseBytes ||
+		decoded.MaxAnswerBytes != defaultAnswerBytes ||
+		decoded.MaxOutputTokens != defaultOutputTokens ||
+		decoded.MaxTransportRetries != defaultTransportRetries ||
+		!decoded.DisableThinking {
+		t.Fatalf("decoded defaults = %+v", decoded)
+	}
+
+	// ValidateConfig allows omitted timeout and literal api_key.
+	if err := provider.ValidateConfig(testConfig(t, map[string]any{
+		"endpoint": "https://example.com/chat",
+		"model":    "test-model",
+		"api_key":  "literal-key",
+	})); err != nil {
+		t.Fatalf("ValidateConfig(omitted timeout): %v", err)
+	}
+
+	invalidCases := []struct {
+		name   string
+		config port.ProviderConfig
+		want   string
+	}{
+		{
+			name:   "nil config",
+			config: nil,
+			want:   "endpoint is required",
+		},
+		{
+			name: "missing credentials",
+			config: testConfig(t, map[string]any{
+				"endpoint": "https://example.com/chat",
+				"model":    "test-model",
+			}),
+			want: "either api_key or api_key_ref is required",
+		},
+		{
+			name: "empty literal api_key",
+			config: testConfig(t, map[string]any{
+				"endpoint": "https://example.com/chat",
+				"model":    "test-model",
+				"api_key":  "   ",
+			}),
+			want: "api_key must not be empty",
+		},
+		{
+			name: "invalid api_key_ref",
+			config: testConfig(t, map[string]any{
+				"endpoint":    "https://example.com/chat",
+				"model":       "test-model",
+				"api_key_ref": "env:1BAD",
+			}),
+			want: "api_key_ref must be a secret reference",
+		},
+		{
+			name: "zero timeout",
+			config: testConfig(t, map[string]any{
+				"endpoint": "https://example.com/chat",
+				"model":    "test-model",
+				"api_key":  "literal",
+				"timeout":  "0s",
+			}),
+			want: "timeout must be a positive duration",
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := provider.ValidateConfig(tc.config)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ValidateConfig() error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

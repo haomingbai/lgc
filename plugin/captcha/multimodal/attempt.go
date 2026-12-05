@@ -59,22 +59,25 @@ func (s *Solver) attempt(ctx context.Context, body []byte) (string, bool, error)
 		return "", false, errors.New("model response exceeds the configured bound")
 	}
 
-	var decoded chatResponse
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		return "", false, errors.New("model response is malformed")
-	}
-	if len(decoded.Choices) == 0 {
-		return "", false, errors.New("model response contains no choices")
-	}
-	if len(decoded.Choices) > 1 {
-		return "", false, errors.New("model response contains multiple choices")
-	}
-
-	answer, err := extractAnswer(decoded.Choices[0].Message.Content, s.config.MaxAnswerBytes)
+	answer, err := decodeChatAnswer(payload, s.config.MaxAnswerBytes)
 	if err != nil {
 		return "", false, err
 	}
 	return answer, false, nil
+}
+
+func decodeChatAnswer(payload []byte, maxAnswerBytes int) (string, error) {
+	var decoded chatResponse
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		return "", errors.New("model response is malformed")
+	}
+	if len(decoded.Choices) == 0 {
+		return "", errors.New("model response contains no choices")
+	}
+	if len(decoded.Choices) > 1 {
+		return "", errors.New("model response contains multiple choices")
+	}
+	return extractAnswer(decoded.Choices[0].Message.Content, maxAnswerBytes)
 }
 
 func (s *Solver) buildRequest(mediaType string, image []byte) ([]byte, error) {
@@ -206,11 +209,4 @@ func waitBackoff(ctx context.Context, attempt int) error {
 	case <-timer.C:
 		return nil
 	}
-}
-
-func contextCause(parent, run context.Context) error {
-	if parent.Err() != nil {
-		return parent.Err()
-	}
-	return run.Err()
 }
