@@ -20,6 +20,14 @@ func expandSubmitRoute(template, problemID string) (string, error) {
 			domain.ErrMalformedUpstream, "resolve submission route", errEmptyRoute,
 		)
 	}
+	trimmedID := strings.TrimSpace(problemID)
+	if trimmedID == "." || trimmedID == ".." {
+		return "", domain.Wrap(
+			domain.ErrUsage,
+			"resolve submission route",
+			domain.ValidateProblemID(trimmedID),
+		)
+	}
 	path = strings.ReplaceAll(path, "{pid}", url.PathEscape(problemID))
 	if !validRequestPath(path) {
 		return "", domain.Wrap(

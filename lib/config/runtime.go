@@ -63,109 +63,14 @@ func parseRuntimeConfig(body []byte, observedAt time.Time) (RuntimeSnapshot, err
 		routes[name] = value
 	}
 
-	languages := make(map[domain.LanguageID]domain.Language, len(raw.Languages))
-	for key, entry := range raw.Languages {
-		id, err := strconv.Atoi(key)
-		if err != nil {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("language key %q is not numeric", key),
-			)
-		}
-		if entry.ID == nil {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("language %d: %w", id, errMissingLanguageID),
-			)
-		}
-		if *entry.ID != id {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("language key %q does not match id %d", key, *entry.ID),
-			)
-		}
-		if strings.TrimSpace(entry.Name) == "" {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("language %d: %w", id, errMissingLanguageName),
-			)
-		}
-		if _, duplicate := languages[domain.LanguageID(id)]; duplicate {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("language id %d is duplicated", id),
-			)
-		}
-		extensions, err := parseFileExtensions(entry.FileExt)
-		if err != nil {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("language %d: %w", id, err),
-			)
-		}
-		languages[domain.LanguageID(id)] = domain.Language{
-			ID:       domain.LanguageID(id),
-			Type:     entry.Type,
-			Name:     entry.Name,
-			Family:   entry.Family,
-			Disabled: entry.Disabled,
-			CanO2:    entry.CanO2,
-			FileExts: extensions,
-		}
+	languages, err := parseLanguages(raw.Languages)
+	if err != nil {
+		return RuntimeSnapshot{}, domain.Wrap(domain.ErrMalformedUpstream, "parse runtime config", err)
 	}
 
-	statuses := make(map[int]domain.RecordStatus, len(raw.RecordStatus))
-	for key, entry := range raw.RecordStatus {
-		id, err := strconv.Atoi(key)
-		if err != nil {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("record-status key %q is not numeric", key),
-			)
-		}
-		if entry.ID == nil {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("record status %d: %w", id, errMissingStatusID),
-			)
-		}
-		if *entry.ID != id {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("record-status key %q does not match id %d", key, *entry.ID),
-			)
-		}
-		if strings.TrimSpace(entry.Name) == "" {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("record status %d: %w", id, errMissingStatusName),
-			)
-		}
-		if _, duplicate := statuses[*entry.ID]; duplicate {
-			return RuntimeSnapshot{}, domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"parse runtime config",
-				fmt.Errorf("record status id %d is duplicated", *entry.ID),
-			)
-		}
-		terminal := *entry.ID != 0 && *entry.ID != 1
-		statuses[*entry.ID] = domain.RecordStatus{
-			ID:       *entry.ID,
-			Type:     entry.Type,
-			Name:     entry.Name,
-			Short:    entry.ShortName,
-			Terminal: terminal,
-		}
+	statuses, err := parseRecordStatuses(raw.RecordStatus)
+	if err != nil {
+		return RuntimeSnapshot{}, domain.Wrap(domain.ErrMalformedUpstream, "parse runtime config", err)
 	}
 
 	snapshot := RuntimeSnapshot{
@@ -179,6 +84,73 @@ func parseRuntimeConfig(body []byte, observedAt time.Time) (RuntimeSnapshot, err
 		return RuntimeSnapshot{}, domain.Wrap(domain.ErrMalformedUpstream, "parse runtime config", err)
 	}
 	return snapshot, nil
+}
+
+func parseLanguages(raw map[string]rawLanguage) (map[domain.LanguageID]domain.Language, error) {
+	languages := make(map[domain.LanguageID]domain.Language, len(raw))
+	for key, entry := range raw {
+		id, err := strconv.Atoi(key)
+		if err != nil {
+			return nil, fmt.Errorf("language key %q is not numeric", key)
+		}
+		if entry.ID == nil {
+			return nil, fmt.Errorf("language %d: %w", id, errMissingLanguageID)
+		}
+		if *entry.ID != id {
+			return nil, fmt.Errorf("language key %q does not match id %d", key, *entry.ID)
+		}
+		if strings.TrimSpace(entry.Name) == "" {
+			return nil, fmt.Errorf("language %d: %w", id, errMissingLanguageName)
+		}
+		if _, duplicate := languages[domain.LanguageID(id)]; duplicate {
+			return nil, fmt.Errorf("language id %d is duplicated", id)
+		}
+		extensions, err := parseFileExtensions(entry.FileExt)
+		if err != nil {
+			return nil, fmt.Errorf("language %d: %w", id, err)
+		}
+		languages[domain.LanguageID(id)] = domain.Language{
+			ID:       domain.LanguageID(id),
+			Type:     entry.Type,
+			Name:     entry.Name,
+			Family:   entry.Family,
+			Disabled: entry.Disabled,
+			CanO2:    entry.CanO2,
+			FileExts: extensions,
+		}
+	}
+	return languages, nil
+}
+
+func parseRecordStatuses(raw map[string]rawRecordStatus) (map[int]domain.RecordStatus, error) {
+	statuses := make(map[int]domain.RecordStatus, len(raw))
+	for key, entry := range raw {
+		id, err := strconv.Atoi(key)
+		if err != nil {
+			return nil, fmt.Errorf("record-status key %q is not numeric", key)
+		}
+		if entry.ID == nil {
+			return nil, fmt.Errorf("record status %d: %w", id, errMissingStatusID)
+		}
+		if *entry.ID != id {
+			return nil, fmt.Errorf("record-status key %q does not match id %d", key, *entry.ID)
+		}
+		if strings.TrimSpace(entry.Name) == "" {
+			return nil, fmt.Errorf("record status %d: %w", id, errMissingStatusName)
+		}
+		if _, duplicate := statuses[*entry.ID]; duplicate {
+			return nil, fmt.Errorf("record status id %d is duplicated", *entry.ID)
+		}
+		terminal := *entry.ID != 0 && *entry.ID != 1
+		statuses[*entry.ID] = domain.RecordStatus{
+			ID:       *entry.ID,
+			Type:     entry.Type,
+			Name:     entry.Name,
+			Short:    entry.ShortName,
+			Terminal: terminal,
+		}
+	}
+	return statuses, nil
 }
 
 // parseFileExtensions accepts the observed array form and a single string.

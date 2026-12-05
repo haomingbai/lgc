@@ -111,6 +111,12 @@ func TestCoverageExecutorRejectsUnauthenticatedSessions(t *testing.T) {
 		t.Fatalf("nil session error = %v, want ErrUnauthenticated", err)
 	}
 
+	var typedNil *session.LuoguSession
+	_, err = executor.Execute(context.Background(), typedNil, testSubmission())
+	if !errors.Is(err, domain.ErrUnauthenticated) {
+		t.Fatalf("typed nil session error = %v, want ErrUnauthenticated", err)
+	}
+
 	anonymous, err := session.NewSession(session.SessionOptions{
 		BaseURL:        "http://127.0.0.1:9",
 		RequestTimeout: time.Second,

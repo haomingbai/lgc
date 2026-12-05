@@ -23,9 +23,9 @@ const (
 	maxResponseBody = int64(8 << 20)
 	// maxRedirects bounds a single redirect chain.
 	maxRedirects = 10
-	// maxLoginAttempts is the total number of password POSTs, including the
-	// first one, for one Login call.
-	maxLoginAttempts = 3
+	// defaultLoginCaptchaRetries is the number of fresh-challenge retries
+	// allowed after the initial login attempt when CaptchaRetries is unset.
+	defaultLoginCaptchaRetries = 2
 	// browserUserAgent is the browser-like identity used for every request.
 	browserUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
 		"(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -60,6 +60,10 @@ type SessionOptions struct {
 	BaseURL        string
 	RequestTimeout time.Duration
 	CaptchaSolver  port.CaptchaSolver
+	// CaptchaRetries bounds fresh-challenge retries during Login after the
+	// first attempt. A nil pointer defaults to two retries (three total
+	// attempts); zero or negative values allow only the initial attempt.
+	CaptchaRetries *int
 }
 
 // Credentials are transient inputs to a login operation.
@@ -120,6 +124,13 @@ type LuoguSession struct {
 func NewSession(options SessionOptions) (*LuoguSession, error) {
 	if options.RequestTimeout <= 0 {
 		options.RequestTimeout = defaultRequestTimeout
+	}
+	if options.CaptchaRetries != nil {
+		retries := *options.CaptchaRetries
+		if retries < 0 {
+			retries = 0
+		}
+		options.CaptchaRetries = &retries
 	}
 	origin, err := normalizeBaseURL(options.BaseURL)
 	if err != nil {

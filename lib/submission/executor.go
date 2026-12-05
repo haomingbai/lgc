@@ -4,13 +4,23 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/haomingbai/lgc/lib/captcha"
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
-	"github.com/haomingbai/lgc/lib/session"
 )
+
+const defaultMaxCaptchaRetries = 1
+
+// Session is the narrow session capability required to execute submissions.
+type Session interface {
+	port.AuthorizedRequester
+	Authenticated() bool
+	EnsureCSRF(ctx context.Context) (string, error)
+	BaseURL() string
+}
 
 // SubmissionExecutor performs the initial POST and verified CAPTCHA retry.
 type SubmissionExecutor struct {
@@ -18,7 +28,8 @@ type SubmissionExecutor struct {
 	captcha port.CaptchaSolver
 	routes  SubmissionRoutes
 	// MaxCaptchaRetries bounds fresh-challenge attempts after the verified
-	// InvalidCaptchaException signal. Zero means one retry.
+	// InvalidCaptchaException signal. NewSubmissionExecutor defaults this to
+	// 1; zero or negative values disable CAPTCHA retries.
 	MaxCaptchaRetries int
 }
 
@@ -29,9 +40,10 @@ func NewSubmissionExecutor(
 	routes SubmissionRoutes,
 ) *SubmissionExecutor {
 	return &SubmissionExecutor{
-		encoder: encoder,
-		captcha: captcha,
-		routes:  routes,
+		encoder:           encoder,
+		captcha:           captcha,
+		routes:            routes,
+		MaxCaptchaRetries: defaultMaxCaptchaRetries,
 	}
 }
 
@@ -42,78 +54,41 @@ func NewSubmissionExecutor(
 // retried because a lost success response may already have created a RID.
 func (e *SubmissionExecutor) Execute(
 	ctx context.Context,
-	session *session.LuoguSession,
+	sess Session,
 	submission Submission,
 ) (SubmissionReceipt, error) {
-	if e == nil || e.encoder == nil {
-		return SubmissionReceipt{}, domain.Wrap(
-			domain.ErrSubmissionRejected, "execute submission", errMissingEncoder,
-		)
-	}
-	if session == nil || !session.Authenticated() {
-		return SubmissionReceipt{}, domain.Wrap(
-			domain.ErrUnauthenticated, "execute submission", nil,
-		)
-	}
-	submitPath, err := expandSubmitRoute(e.routes.Submit, submission.Problem.ID)
+	submitPath, csrf, headers, err := e.prepareExecute(ctx, sess, submission)
 	if err != nil {
 		return SubmissionReceipt{}, err
 	}
-	csrf, err := session.EnsureCSRF(ctx)
-	if err != nil {
-		return SubmissionReceipt{}, wrapPreparationError(err)
-	}
-	headers := submissionRequestHeaders(session.BaseURL(), csrf)
-	maxAttempts := e.MaxCaptchaRetries
-	if maxAttempts < 1 {
-		maxAttempts = 1
+	maxRetries := e.MaxCaptchaRetries
+	if maxRetries < 0 {
+		maxRetries = 0
 	}
 	var answer *string
 	for attempt := 0; ; attempt++ {
-		body, err := e.encoder.Encode(submission, answer)
+		response, err := e.submitOnce(ctx, sess, submitPath, headers, submission, answer)
 		if err != nil {
 			return SubmissionReceipt{}, err
 		}
-		response, err := session.Do(ctx, port.AuthorizedRequest{
-			Method: http.MethodPost,
-			Path:   submitPath,
-			Header: headers.Clone(),
-			Body:   body,
-		})
+		receipt, needCaptcha, err := classifySubmitResponse(response)
 		if err != nil {
-			return SubmissionReceipt{}, fmt.Errorf("submit problem: %w", err)
+			return SubmissionReceipt{}, err
 		}
-		if response.StatusCode == http.StatusOK {
-			rid, err := decodeSubmissionRID(response.Body)
-			if err != nil {
-				return SubmissionReceipt{}, domain.Wrap(
-					domain.ErrMalformedUpstream, "decode submission response", err,
-				)
-			}
-			return SubmissionReceipt{RID: rid}, nil
-		}
-		if response.StatusCode == http.StatusUnauthorized {
-			return SubmissionReceipt{}, domain.Wrap(
-				domain.ErrUnauthenticated,
-				"submit problem",
-				fmt.Errorf("upstream returned HTTP %d", response.StatusCode),
-			)
-		}
-		if response.StatusCode != http.StatusForbidden ||
-			!hasInvalidCaptchaSignal(response.Body) {
-			return SubmissionReceipt{}, submissionRejected(response.StatusCode)
+		if !needCaptcha {
+			return receipt, nil
 		}
 		if e.captcha == nil {
 			return SubmissionReceipt{}, domain.Wrap(
 				domain.ErrCaptchaRequired, "submit problem", errNoSolver,
 			)
 		}
-		if attempt >= maxAttempts {
+		if attempt >= maxRetries {
 			return SubmissionReceipt{}, domain.Wrap(
 				domain.ErrSubmissionRejected, "submit problem", errCaptchaExhausted,
 			)
 		}
-		solved, err := e.solveSubmissionCaptcha(ctx, session, csrf)
+		solved, err := e.solveSubmissionCaptcha(ctx, sess, csrf)
 		if err != nil {
 			return SubmissionReceipt{}, err
 		}
@@ -121,10 +96,94 @@ func (e *SubmissionExecutor) Execute(
 	}
 }
 
+func (e *SubmissionExecutor) prepareExecute(
+	ctx context.Context,
+	sess Session,
+	submission Submission,
+) (string, string, http.Header, error) {
+	if e == nil || e.encoder == nil {
+		return "", "", nil, domain.Wrap(
+			domain.ErrSubmissionRejected, "execute submission", errMissingEncoder,
+		)
+	}
+	if isNilSession(sess) || !sess.Authenticated() {
+		return "", "", nil, domain.Wrap(
+			domain.ErrUnauthenticated, "execute submission", nil,
+		)
+	}
+	submitPath, err := expandSubmitRoute(e.routes.Submit, submission.Problem.ID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	csrf, err := sess.EnsureCSRF(ctx)
+	if err != nil {
+		return "", "", nil, wrapPreparationError(err)
+	}
+	return submitPath, csrf, submissionRequestHeaders(sess.BaseURL(), csrf), nil
+}
+
+func (e *SubmissionExecutor) submitOnce(
+	ctx context.Context,
+	sess Session,
+	submitPath string,
+	headers http.Header,
+	submission Submission,
+	answer *string,
+) (port.AuthorizedResponse, error) {
+	body, err := e.encoder.Encode(submission, answer)
+	if err != nil {
+		return port.AuthorizedResponse{}, err
+	}
+	response, err := sess.Do(ctx, port.AuthorizedRequest{
+		Method: http.MethodPost,
+		Path:   submitPath,
+		Header: headers.Clone(),
+		Body:   body,
+	})
+	if err != nil {
+		return port.AuthorizedResponse{}, fmt.Errorf("submit problem: %w", err)
+	}
+	return response, nil
+}
+
+func classifySubmitResponse(
+	response port.AuthorizedResponse,
+) (SubmissionReceipt, bool, error) {
+	if response.StatusCode == http.StatusOK {
+		rid, err := decodeSubmissionRID(response.Body)
+		if err != nil {
+			return SubmissionReceipt{}, false, domain.Wrap(
+				domain.ErrMalformedUpstream, "decode submission response", err,
+			)
+		}
+		return SubmissionReceipt{RID: rid}, false, nil
+	}
+	if response.StatusCode == http.StatusUnauthorized {
+		return SubmissionReceipt{}, false, domain.Wrap(
+			domain.ErrUnauthenticated,
+			"submit problem",
+			fmt.Errorf("upstream returned HTTP %d", response.StatusCode),
+		)
+	}
+	if response.StatusCode == http.StatusForbidden &&
+		hasInvalidCaptchaSignal(response.Body) {
+		return SubmissionReceipt{}, true, nil
+	}
+	return SubmissionReceipt{}, false, submissionRejected(response.StatusCode)
+}
+
+func isNilSession(sess Session) bool {
+	if sess == nil {
+		return true
+	}
+	value := reflect.ValueOf(sess)
+	return value.Kind() == reflect.Pointer && value.IsNil()
+}
+
 // solveSubmissionCaptcha fetches one fresh challenge image and solves it.
 func (e *SubmissionExecutor) solveSubmissionCaptcha(
 	ctx context.Context,
-	session *session.LuoguSession,
+	sess Session,
 	csrf string,
 ) (string, error) {
 	route, err := expandChallengeRoute(e.routes.SubmissionCaptcha)
@@ -133,13 +192,13 @@ func (e *SubmissionExecutor) solveSubmissionCaptcha(
 	}
 	headers := make(http.Header)
 	headers.Set("Accept", "image/avif,image/jxl,image/webp,image/png,image/svg+xml,image/*")
-	if referer := siteReferer(session.BaseURL()); referer != "" {
+	if referer := siteReferer(sess.BaseURL()); referer != "" {
 		headers.Set("Referer", referer)
 	}
 	if csrf != "" {
 		headers.Set("X-CSRF-Token", csrf)
 	}
-	response, err := session.Do(ctx, port.AuthorizedRequest{
+	response, err := sess.Do(ctx, port.AuthorizedRequest{
 		Method: http.MethodGet,
 		Path:   route,
 		Header: headers,

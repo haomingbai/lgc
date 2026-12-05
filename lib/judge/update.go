@@ -60,83 +60,115 @@ func parseRecordUpdate(update RecordUpdate) (recordPatch, error) {
 	// Fields is a map, but aliases such as "detail" and "judgeResult" may both
 	// be present. Sorting the keys gives every payload one fixed merge order:
 	// later keys override fields supplied by earlier ones.
-	keys := make([]string, 0, len(update.Fields))
-	for key := range update.Fields {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := sortedFieldKeys(update.Fields)
 	for _, key := range keys {
-		raw := update.Fields[key]
-		value := bytes.TrimSpace(raw)
+		value := bytes.TrimSpace(update.Fields[key])
 		if len(value) == 0 {
 			continue
 		}
-		switch key {
-		case "id":
-			id, err := decodeIdentifier(value)
-			if err != nil {
-				return recordPatch{}, fmt.Errorf("decode id: %w", err)
-			}
-			if id != "" && id != patch.rid {
-				return recordPatch{}, errRecordIDMismatch
-			}
-		case "status":
-			number, err := decodeInt(value)
-			if err != nil {
-				return recordPatch{}, fmt.Errorf("decode status: %w", err)
-			}
-			patch.status = &number
-		case "language":
-			number, err := decodeInt(value)
-			if err != nil {
-				return recordPatch{}, fmt.Errorf("decode language: %w", err)
-			}
-			patch.language = &number
-		case "enableO2":
-			var enabled bool
-			if err := json.Unmarshal(value, &enabled); err != nil {
-				return recordPatch{}, fmt.Errorf("decode enableO2: %w", err)
-			}
-			patch.enableO2 = &enabled
-		case "detail":
-			var detail struct {
-				CompileResult *compileUpdate `json:"compileResult"`
-				JudgeResult   *judgeUpdate   `json:"judgeResult"`
-			}
-			if err := json.Unmarshal(value, &detail); err != nil {
-				return recordPatch{}, fmt.Errorf("decode detail: %w", err)
-			}
-			if detail.CompileResult != nil {
-				patch.compile = mergeCompilePatch(
-					patch.compile, compilePatchFrom(detail.CompileResult),
-				)
-			}
-			if detail.JudgeResult != nil {
-				judge, err := judgePatchFrom(detail.JudgeResult)
-				if err != nil {
-					return recordPatch{}, fmt.Errorf("decode judge result: %w", err)
-				}
-				patch.judge = mergeJudgePatch(patch.judge, judge)
-			}
-		case "compileResult", "detail.compileResult":
-			var payload compileUpdate
-			if err := json.Unmarshal(value, &payload); err != nil {
-				return recordPatch{}, fmt.Errorf("decode compile result: %w", err)
-			}
-			patch.compile = mergeCompilePatch(patch.compile, compilePatchFrom(&payload))
-		case "judgeResult", "detail.judgeResult":
-			var payload judgeUpdate
-			if err := json.Unmarshal(value, &payload); err != nil {
-				return recordPatch{}, fmt.Errorf("decode judge result: %w", err)
-			}
-			judge, err := judgePatchFrom(&payload)
-			if err != nil {
-				return recordPatch{}, fmt.Errorf("decode judge result: %w", err)
-			}
-			patch.judge = mergeJudgePatch(patch.judge, judge)
+		if err := applyUpdateField(&patch, key, value); err != nil {
+			return recordPatch{}, err
 		}
 	}
 	return patch, nil
+}
+
+func sortedFieldKeys(fields map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func applyUpdateField(patch *recordPatch, key string, value []byte) error {
+	switch key {
+	case "id":
+		return verifyUpdateID(patch.rid, value)
+	case "status":
+		number, err := decodeInt(value)
+		if err != nil {
+			return fmt.Errorf("decode status: %w", err)
+		}
+		patch.status = &number
+	case "language":
+		number, err := decodeInt(value)
+		if err != nil {
+			return fmt.Errorf("decode language: %w", err)
+		}
+		patch.language = &number
+	case "enableO2":
+		var enabled bool
+		if err := json.Unmarshal(value, &enabled); err != nil {
+			return fmt.Errorf("decode enableO2: %w", err)
+		}
+		patch.enableO2 = &enabled
+	case "detail":
+		return applyDetailUpdate(patch, value)
+	case "compileResult", "detail.compileResult":
+		return applyCompileUpdate(patch, value)
+	case "judgeResult", "detail.judgeResult":
+		return applyJudgeUpdate(patch, value)
+	}
+	return nil
+}
+
+func verifyUpdateID(expectedRID string, value []byte) error {
+	id, err := decodeIdentifier(value)
+	if err != nil {
+		return fmt.Errorf("decode id: %w", err)
+	}
+	if id != "" && id != expectedRID {
+		return errRecordIDMismatch
+	}
+	return nil
+}
+
+func applyDetailUpdate(patch *recordPatch, value []byte) error {
+	var detail struct {
+		CompileResult *compileUpdate `json:"compileResult"`
+		JudgeResult   *judgeUpdate   `json:"judgeResult"`
+	}
+	if err := json.Unmarshal(value, &detail); err != nil {
+		return fmt.Errorf("decode detail: %w", err)
+	}
+	if detail.CompileResult != nil {
+		patch.compile = mergeCompilePatch(
+			patch.compile, compilePatchFrom(detail.CompileResult),
+		)
+	}
+	if detail.JudgeResult == nil {
+		return nil
+	}
+	judge, err := judgePatchFrom(detail.JudgeResult)
+	if err != nil {
+		return fmt.Errorf("decode judge result: %w", err)
+	}
+	patch.judge = mergeJudgePatch(patch.judge, judge)
+	return nil
+}
+
+func applyCompileUpdate(patch *recordPatch, value []byte) error {
+	var payload compileUpdate
+	if err := json.Unmarshal(value, &payload); err != nil {
+		return fmt.Errorf("decode compile result: %w", err)
+	}
+	patch.compile = mergeCompilePatch(patch.compile, compilePatchFrom(&payload))
+	return nil
+}
+
+func applyJudgeUpdate(patch *recordPatch, value []byte) error {
+	var payload judgeUpdate
+	if err := json.Unmarshal(value, &payload); err != nil {
+		return fmt.Errorf("decode judge result: %w", err)
+	}
+	judge, err := judgePatchFrom(&payload)
+	if err != nil {
+		return fmt.Errorf("decode judge result: %w", err)
+	}
+	patch.judge = mergeJudgePatch(patch.judge, judge)
+	return nil
 }
 
 func compilePatchFrom(update *compileUpdate) *compilePatch {

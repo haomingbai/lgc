@@ -14,6 +14,7 @@ import (
 
 	"github.com/haomingbai/lgc/lib/captcha"
 	"github.com/haomingbai/lgc/lib/domain"
+	"github.com/haomingbai/lgc/lib/port"
 )
 
 // Login performs the password authentication workflow.
@@ -27,139 +28,194 @@ func (s *LuoguSession) Login(ctx context.Context, credentials Credentials) error
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 
-	s.mu.RLock()
-	closed := s.closed
-	solver := s.options.CaptchaSolver
-	s.mu.RUnlock()
-	if closed {
-		return s.closedError()
-	}
-	if solver == nil {
-		return domain.Wrap(domain.ErrCaptchaRequired, "login", errNoCaptchaSolver)
+	solver, maxAttempts, err := s.prepareLogin()
+	if err != nil {
+		return err
 	}
 
 	// A failed login must not destroy an already usable session. Snapshot the
 	// jar and restore it unless the login fully succeeds.
 	original := s.jar.snapshot()
 	authenticated := false
-	defer func() {
-		if authenticated {
-			return
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.closed {
-			return
-		}
-		s.jar.restore(original)
-	}()
+	defer s.restoreJarIfUnauthenticated(&authenticated, original)
 
 	csrfToken, err := s.fetchLoginCSRF(ctx)
 	if err != nil {
 		return err
 	}
 
-	for attempt := 1; attempt <= maxLoginAttempts; attempt++ {
-		image, mediaType, err := s.fetchChallenge(ctx, loginCaptchaPath, s.origin.String()+loginPath)
+	for attempt := 1; ; attempt++ {
+		answer, retryable, err := s.solveLoginChallenge(ctx, solver)
 		if err != nil {
-			return err
-		}
-		rawAnswer, err := solver.Solve(ctx, domain.CaptchaChallenge{
-			Kind:      domain.CaptchaLogin,
-			MediaType: mediaType,
-			Image:     image,
-		})
-		if err != nil {
-			if ctx.Err() != nil {
-				return domain.Wrap(domain.ErrCaptchaRequired, "login captcha solver", ctx.Err())
-			}
-			// Recognition can fail for one image without meaning the whole
-			// login must fail. Obtain a fresh single-use challenge while
-			// attempts remain.
-			if attempt < maxLoginAttempts {
-				continue
-			}
-			return domain.Wrap(domain.ErrCaptchaRequired, "login captcha solver", err)
-		}
-		answer, err := captcha.NormalizeAnswer(rawAnswer, captcha.DefaultMaxAnswerBytes)
-		if err != nil {
-			if attempt < maxLoginAttempts {
+			if retryable && attempt < maxAttempts {
 				continue
 			}
 			return err
 		}
 
-		requestBody, err := json.Marshal(passwordLoginRequest{
-			Username: credentials.Account,
-			Password: credentials.Password,
-			Captcha:  answer,
-		})
-		if err != nil {
-			return fmt.Errorf("login request encode: %w", err)
-		}
-		headers := http.Header{}
-		headers.Set("Content-Type", "application/json")
-		headers.Set("Accept", "application/json, text/plain, */*")
-		headers.Set("X-Requested-With", "XMLHttpRequest")
-		headers.Set("X-CSRF-Token", csrfToken)
-		headers.Set("Origin", s.origin.String())
-		headers.Set("Referer", s.origin.String()+loginPath)
-
-		status, _, responseBody, err := s.do(ctx, http.MethodPost, passwordLoginPath, headers, requestBody)
-		clearBytes(requestBody)
+		status, responseBody, err := s.postPasswordLogin(ctx, credentials, csrfToken, answer)
 		if err != nil {
 			return err
 		}
-
 		if status == http.StatusOK {
-			response, err := decodePasswordLoginResponse(responseBody)
-			if err != nil {
-				return domain.Wrap(domain.ErrMalformedUpstream, "login", err)
+			if err := s.commitAuthenticatedLogin(credentials.Account, responseBody); err != nil {
+				return err
 			}
-			cookieURL := s.cookieURL("/")
-			if _, ok := s.jar.cookieValue(cookieURL, "_uid"); !ok {
-				return domain.Wrap(domain.ErrMalformedUpstream, "login", errMissingSessionCookies)
-			}
-			if _, ok := s.jar.cookieValue(cookieURL, "__client_id"); !ok {
-				return domain.Wrap(domain.ErrMalformedUpstream, "login", errMissingSessionCookies)
-			}
-
-			account := strings.TrimSpace(response.Username)
-			if account == "" {
-				account = credentials.Account
-			}
-			s.mu.Lock()
-			if s.closed {
-				s.mu.Unlock()
-				return s.closedError()
-			}
-			s.user = &UserInfo{Account: account, Locked: response.Locked}
-			s.session = &SessionInfo{syncToken: response.SyncToken}
-			s.csrfToken = ""
-			s.mu.Unlock()
 			authenticated = true
-
 			// Refresh the authenticated CSRF token. Failure is not fatal: the
 			// cached value stays empty and the next EnsureCSRF retries.
 			_, _ = s.EnsureCSRF(ctx)
 			return nil
 		}
 
-		var failure loginFailure
-		_ = json.Unmarshal(responseBody, &failure)
-		if strings.Contains(failure.ErrorType, "CaptchaChallengeException") {
-			if attempt < maxLoginAttempts {
-				continue
-			}
-			return domain.Wrap(domain.ErrCaptchaRequired, "login captcha", errCaptchaRejected)
+		retryable, err = classifyLoginFailure(status, responseBody)
+		if retryable && attempt < maxAttempts {
+			continue
 		}
-		return domain.Wrap(
-			domain.ErrUnauthenticated,
-			"login",
-			fmt.Errorf("login rejected (HTTP %d)", status),
-		)
+		return err
 	}
-	return domain.Wrap(domain.ErrUnauthenticated, "login", errCaptchaRejected)
+}
+
+func (s *LuoguSession) prepareLogin() (port.CaptchaSolver, int, error) {
+	s.mu.RLock()
+	closed := s.closed
+	solver := s.options.CaptchaSolver
+	maxAttempts := loginMaxAttempts(s.options.CaptchaRetries)
+	s.mu.RUnlock()
+	if closed {
+		return nil, 0, s.closedError()
+	}
+	if solver == nil {
+		return nil, 0, domain.Wrap(domain.ErrCaptchaRequired, "login", errNoCaptchaSolver)
+	}
+	return solver, maxAttempts, nil
+}
+
+func loginMaxAttempts(retries *int) int {
+	if retries == nil {
+		return defaultLoginCaptchaRetries + 1
+	}
+	if *retries <= 0 {
+		return 1
+	}
+	return *retries + 1
+}
+
+func (s *LuoguSession) restoreJarIfUnauthenticated(
+	authenticated *bool,
+	original []cookieRecord,
+) {
+	if *authenticated {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.jar.restore(original)
+}
+
+func (s *LuoguSession) solveLoginChallenge(
+	ctx context.Context,
+	solver port.CaptchaSolver,
+) (string, bool, error) {
+	image, mediaType, err := s.fetchChallenge(ctx, loginCaptchaPath, s.origin.String()+loginPath)
+	if err != nil {
+		return "", false, err
+	}
+	rawAnswer, err := solver.Solve(ctx, domain.CaptchaChallenge{
+		Kind:      domain.CaptchaLogin,
+		MediaType: mediaType,
+		Image:     image,
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", false, domain.Wrap(domain.ErrCaptchaRequired, "login captcha solver", ctx.Err())
+		}
+		// Recognition can fail for one image without meaning the whole login
+		// must fail. Obtain a fresh single-use challenge while attempts remain.
+		return "", true, domain.Wrap(domain.ErrCaptchaRequired, "login captcha solver", err)
+	}
+	answer, err := captcha.NormalizeAnswer(rawAnswer, captcha.DefaultMaxAnswerBytes)
+	if err != nil {
+		return "", true, err
+	}
+	return answer, false, nil
+}
+
+func (s *LuoguSession) postPasswordLogin(
+	ctx context.Context,
+	credentials Credentials,
+	csrfToken string,
+	answer string,
+) (int, []byte, error) {
+	requestBody, err := json.Marshal(passwordLoginRequest{
+		Username: credentials.Account,
+		Password: credentials.Password,
+		Captcha:  answer,
+	})
+	if err != nil {
+		return 0, nil, fmt.Errorf("login request encode: %w", err)
+	}
+	headers := http.Header{}
+	headers.Set("Content-Type", "application/json")
+	headers.Set("Accept", "application/json, text/plain, */*")
+	headers.Set("X-Requested-With", "XMLHttpRequest")
+	headers.Set("X-CSRF-Token", csrfToken)
+	headers.Set("Origin", s.origin.String())
+	headers.Set("Referer", s.origin.String()+loginPath)
+
+	status, _, responseBody, err := s.do(ctx, http.MethodPost, passwordLoginPath, headers, requestBody)
+	clearBytes(requestBody)
+	if err != nil {
+		return 0, nil, err
+	}
+	return status, responseBody, nil
+}
+
+func (s *LuoguSession) commitAuthenticatedLogin(
+	fallbackAccount string,
+	responseBody []byte,
+) error {
+	response, err := decodePasswordLoginResponse(responseBody)
+	if err != nil {
+		return domain.Wrap(domain.ErrMalformedUpstream, "login", err)
+	}
+	cookieURL := s.cookieURL("/")
+	if _, ok := s.jar.cookieValue(cookieURL, "_uid"); !ok {
+		return domain.Wrap(domain.ErrMalformedUpstream, "login", errMissingSessionCookies)
+	}
+	if _, ok := s.jar.cookieValue(cookieURL, "__client_id"); !ok {
+		return domain.Wrap(domain.ErrMalformedUpstream, "login", errMissingSessionCookies)
+	}
+
+	account := strings.TrimSpace(response.Username)
+	if account == "" {
+		account = fallbackAccount
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return s.closedError()
+	}
+	s.user = &UserInfo{Account: account, Locked: response.Locked}
+	s.session = &SessionInfo{syncToken: response.SyncToken}
+	s.csrfToken = ""
+	return nil
+}
+
+func classifyLoginFailure(status int, responseBody []byte) (bool, error) {
+	var failure loginFailure
+	_ = json.Unmarshal(responseBody, &failure)
+	if strings.Contains(failure.ErrorType, "CaptchaChallengeException") {
+		return true, domain.Wrap(domain.ErrCaptchaRequired, "login captcha", errCaptchaRejected)
+	}
+	return false, domain.Wrap(
+		domain.ErrUnauthenticated,
+		"login",
+		fmt.Errorf("login rejected (HTTP %d)", status),
+	)
 }
 
 // fetchLoginCSRF reads the login page CSRF metadata, refetching once when the

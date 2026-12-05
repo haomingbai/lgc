@@ -327,6 +327,11 @@ func TestCoverageObserverValidation(t *testing.T) {
 	if _, err := observer.Observe(context.Background(), "1"); !errors.Is(err, domain.ErrUnauthenticated) {
 		t.Fatalf("nil session error = %v", err)
 	}
+	var typedNil *session.LuoguSession
+	observer.session = typedNil
+	if _, err := observer.Observe(context.Background(), "1"); !errors.Is(err, domain.ErrUnauthenticated) {
+		t.Fatalf("typed nil session error = %v", err)
+	}
 	instance, err := session.NewSession(session.SessionOptions{BaseURL: "http://127.0.0.1:1"})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)

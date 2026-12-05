@@ -190,12 +190,15 @@ func TestExecutorForbiddenWithoutCaptchaSignalNotRetried(t *testing.T) {
 
 func TestExecutorCaptchaRetryBounds(t *testing.T) {
 	cases := map[string]struct {
+		override       bool
 		retries        int
 		wantPosts      int
 		wantChallenges int
 	}{
-		"zero means one retry": {retries: 0, wantPosts: 2, wantChallenges: 1},
-		"two retries":          {retries: 2, wantPosts: 3, wantChallenges: 2},
+		"default one retry":        {override: false, wantPosts: 2, wantChallenges: 1},
+		"explicit zero retries":    {override: true, retries: 0, wantPosts: 1, wantChallenges: 0},
+		"negative clamped to zero": {override: true, retries: -1, wantPosts: 1, wantChallenges: 0},
+		"two retries":              {override: true, retries: 2, wantPosts: 3, wantChallenges: 2},
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -204,7 +207,18 @@ func TestExecutorCaptchaRetryBounds(t *testing.T) {
 				_, _ = io.WriteString(writer, `{"errorType":"Luogu\\Exception\\Request\\InvalidCaptchaException"}`)
 			}, captureChallenge)
 			solver := &fakeSolver{}
-			_, err := testExecutor(solver, testCase.retries).Execute(
+			executor := NewSubmissionExecutor(
+				NewSubmissionEncoder(),
+				solver,
+				SubmissionRoutes{
+					Submit:            "/fe/api/problem/submit/{pid}",
+					SubmissionCaptcha: "/api/verify/captcha",
+				},
+			)
+			if testCase.override {
+				executor.MaxCaptchaRetries = testCase.retries
+			}
+			_, err := executor.Execute(
 				context.Background(),
 				newAuthenticatedTestSession(t, fake.server.URL),
 				testSubmission(),

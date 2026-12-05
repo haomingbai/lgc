@@ -64,3 +64,16 @@ type Provider interface {
 	Descriptor() Descriptor
 	Register(ctx context.Context, registrar Registrar) error
 }
+
+// ConfigValidator validates provider-scoped configuration before a provider is
+// opened. Validation checks structure, value bounds, and secret-reference
+// syntax without requiring secret environment variables to be populated.
+type ConfigValidator interface {
+	ValidateConfig(config ProviderConfig) error
+}
+
+// DefaultConfigProvider supplies a provider's default non-secret configuration
+// document for configuration initialization and omitted-field merging.
+type DefaultConfigProvider interface {
+	DefaultConfig() ProviderConfig
+}

@@ -6,14 +6,22 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/haomingbai/lgc/lib/config"
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
-	"github.com/haomingbai/lgc/lib/session"
 )
+
+// Session is the narrow session capability required to observe judge records.
+type Session interface {
+	port.AuthorizedRequester
+	EnsureCSRF(ctx context.Context) (string, error)
+	ClearCSRF()
+	BaseURL() string
+}
 
 // RecordUpdate is an advisory update supplied by an optional provider.
 type RecordUpdate = domain.RecordUpdate
@@ -55,7 +63,7 @@ type ObservationPolicy struct {
 
 // JudgeObserver acquires records, merges updates, and polls to terminality.
 type JudgeObserver struct {
-	session      *session.LuoguSession
+	session      Session
 	catalog      *config.Catalog
 	recordRoute  string
 	updateSource port.RecordUpdateSource
@@ -64,14 +72,14 @@ type JudgeObserver struct {
 
 // NewJudgeObserver creates an observer from one runtime route snapshot.
 func NewJudgeObserver(
-	session *session.LuoguSession,
+	sess Session,
 	catalog *config.Catalog,
 	recordRoute string,
 	updateSource port.RecordUpdateSource,
 	policy ObservationPolicy,
 ) *JudgeObserver {
 	return &JudgeObserver{
-		session:      session,
+		session:      sess,
 		catalog:      catalog,
 		recordRoute:  recordRoute,
 		updateSource: updateSource,
@@ -102,67 +110,110 @@ func (o *JudgeObserver) Observe(
 	ctx context.Context,
 	rid string,
 ) (JudgeRecord, error) {
-	if o == nil || o.session == nil {
-		return JudgeRecord{}, domain.Wrap(
+	rid, route, err := o.prepareObserve(rid)
+	if err != nil {
+		return JudgeRecord{}, err
+	}
+	parent, observeCtx, cancel := o.observationContext(ctx)
+	defer cancel()
+
+	reducer := NewRecordReducer()
+	state := &observationState{
+		parent:     parent,
+		observeCtx: observeCtx,
+		route:      route,
+		rid:        rid,
+		reducer:    reducer,
+	}
+	if record, done, err := o.handleRefresh(state); done {
+		return record, err
+	}
+	return o.pollLoop(state)
+}
+
+type observationState struct {
+	parent         context.Context
+	observeCtx     context.Context
+	route          string
+	rid            string
+	reducer        *RecordReducer
+	updates        <-chan domain.RecordUpdate
+	updatesStarted bool
+}
+
+func (o *JudgeObserver) prepareObserve(rid string) (string, string, error) {
+	if o == nil || isNilSession(o.session) {
+		return "", "", domain.Wrap(
 			domain.ErrUnauthenticated, "observe judge record", errMissingSession,
 		)
 	}
 	if o.catalog == nil {
-		return JudgeRecord{}, domain.Wrap(
+		return "", "", domain.Wrap(
 			domain.ErrMalformedUpstream, "observe judge record", errMissingCatalog,
 		)
 	}
 	rid = strings.TrimSpace(rid)
 	if rid == "" {
-		return JudgeRecord{}, domain.Wrap(
+		return "", "", domain.Wrap(
 			domain.ErrMalformedUpstream, "observe judge record", errMissingRID,
 		)
 	}
 	route, err := expandRecordRoute(o.recordRoute, rid)
 	if err != nil {
-		return JudgeRecord{}, err
+		return "", "", err
 	}
+	return rid, route, nil
+}
+
+func (o *JudgeObserver) observationContext(
+	ctx context.Context,
+) (context.Context, context.Context, context.CancelFunc) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	parent := ctx
-	var cancel context.CancelFunc
-	observeCtx := ctx
 	if o.policy.PollTimeout > 0 {
-		observeCtx, cancel = context.WithTimeout(ctx, o.policy.PollTimeout)
-	} else {
-		observeCtx, cancel = context.WithCancel(ctx)
+		observeCtx, cancel := context.WithTimeout(ctx, o.policy.PollTimeout)
+		return ctx, observeCtx, cancel
 	}
-	defer cancel()
+	observeCtx, cancel := context.WithCancel(ctx)
+	return ctx, observeCtx, cancel
+}
 
-	reducer := NewRecordReducer()
-	var updates <-chan domain.RecordUpdate
-	updatesStarted := false
-	startUpdates := func() {
-		if updatesStarted || o.updateSource == nil {
-			return
-		}
-		updatesStarted = true
-		channel, err := o.updateSource.Follow(observeCtx, rid)
-		if err != nil {
-			// An unavailable advisory source never stops canonical polling.
-			return
-		}
-		updates = channel
+func (o *JudgeObserver) startUpdates(state *observationState) {
+	if state.updatesStarted || o.updateSource == nil {
+		return
 	}
+	state.updatesStarted = true
+	channel, err := o.updateSource.Follow(state.observeCtx, state.rid)
+	if err != nil {
+		// An unavailable advisory source never stops canonical polling.
+		return
+	}
+	state.updates = channel
+}
 
-	terminal, err := o.refresh(observeCtx, route, rid, reducer)
+func (o *JudgeObserver) handleRefresh(
+	state *observationState,
+) (JudgeRecord, bool, error) {
+	terminal, err := o.refresh(state.observeCtx, state.route, state.rid, state.reducer)
 	if err != nil {
 		if fatalObservationError(err) {
-			return reducedRecord(reducer, rid), err
+			return reducedRecord(state.reducer, state.rid), true, err
 		}
-	} else {
-		if terminal {
-			return reducedRecord(reducer, rid), nil
+		if state.observeCtx.Err() != nil {
+			record, doneErr := completionResult(state.parent, state.reducer, state.rid)
+			return record, true, doneErr
 		}
-		startUpdates()
+		return JudgeRecord{}, false, nil
 	}
+	if terminal {
+		return reducedRecord(state.reducer, state.rid), true, nil
+	}
+	o.startUpdates(state)
+	return JudgeRecord{}, false, nil
+}
 
+func (o *JudgeObserver) pollLoop(state *observationState) (JudgeRecord, error) {
 	delay := o.initialDelay()
 	maximum := o.maxDelay(delay)
 	timer := time.NewTimer(jitterDuration(delay))
@@ -170,34 +221,32 @@ func (o *JudgeObserver) Observe(
 
 	for {
 		select {
-		case <-observeCtx.Done():
-			return completionResult(parent, reducer, rid)
-		case update, ok := <-updates:
+		case <-state.observeCtx.Done():
+			return completionResult(state.parent, state.reducer, state.rid)
+		case update, ok := <-state.updates:
 			if !ok {
 				// A closed channel ends the advisory subscription; polling
 				// continues and a later canonical read restores the truth.
-				updates = nil
+				state.updates = nil
 				continue
 			}
-			_ = reducer.ApplyUpdate(update)
+			_ = state.reducer.ApplyUpdate(update)
 		case <-timer.C:
-			terminal, err = o.refresh(observeCtx, route, rid, reducer)
-			if err != nil {
-				if fatalObservationError(err) {
-					return reducedRecord(reducer, rid), err
-				}
-				if observeCtx.Err() != nil {
-					return completionResult(parent, reducer, rid)
-				}
-			} else if terminal {
-				return reducedRecord(reducer, rid), nil
-			} else {
-				startUpdates()
+			if record, done, err := o.handleRefresh(state); done {
+				return record, err
 			}
 			delay = nextDelay(delay, maximum)
 			timer.Reset(jitterDuration(delay))
 		}
 	}
+}
+
+func isNilSession(sess Session) bool {
+	if sess == nil {
+		return true
+	}
+	value := reflect.ValueOf(sess)
+	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
 // refresh reads and classifies one canonical snapshot.
@@ -242,16 +291,7 @@ func (o *JudgeObserver) readRecord(
 		if err != nil {
 			return JudgeRecord{}, fmt.Errorf("fetch record CSRF token: %w", err)
 		}
-		header := make(http.Header)
-		header.Set("Accept", "application/json, text/plain, */*")
-		header.Set("X-Requested-With", "XMLHttpRequest")
-		header.Set("X-Lentille-Request", "content-only")
-		if referer := siteReferer(o.session.BaseURL()); referer != "" {
-			header.Set("Referer", referer)
-		}
-		if csrf != "" {
-			header.Set("X-CSRF-Token", csrf)
-		}
+		header := recordRequestHeaders(o.session.BaseURL(), csrf)
 		response, err := o.session.Do(ctx, port.AuthorizedRequest{
 			Method: http.MethodGet,
 			Path:   route,
@@ -291,4 +331,18 @@ func (o *JudgeObserver) readRecord(
 		}
 	}
 	return JudgeRecord{}, lastErr
+}
+
+func recordRequestHeaders(baseURL, csrf string) http.Header {
+	header := make(http.Header)
+	header.Set("Accept", "application/json, text/plain, */*")
+	header.Set("X-Requested-With", "XMLHttpRequest")
+	header.Set("X-Lentille-Request", "content-only")
+	if referer := siteReferer(baseURL); referer != "" {
+		header.Set("Referer", referer)
+	}
+	if csrf != "" {
+		header.Set("X-CSRF-Token", csrf)
+	}
+	return header
 }

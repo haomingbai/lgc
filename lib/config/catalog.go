@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,7 +13,6 @@ import (
 
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
-	"github.com/haomingbai/lgc/lib/session"
 )
 
 // SnapshotSource identifies where a runtime snapshot came from.
@@ -35,15 +35,15 @@ type RuntimeSnapshot struct {
 	Statuses   map[int]domain.RecordStatus
 }
 
-// Loader refreshes a validated runtime snapshot through a session.
+// Loader refreshes a validated runtime snapshot through an authorized requester.
 type Loader interface {
 	Refresh(
 		ctx context.Context,
-		session *session.LuoguSession,
+		requester port.AuthorizedRequester,
 	) (RuntimeSnapshot, error)
 }
 
-// HTTPLoader reads GET /_lfe/config/auth through an authorized session.
+// HTTPLoader reads GET /_lfe/config/auth through an authorized requester.
 type HTTPLoader struct{}
 
 // NewHTTPLoader creates the bundled runtime-configuration loader.
@@ -54,19 +54,19 @@ func NewHTTPLoader() *HTTPLoader {
 // Refresh fetches and validates one runtime snapshot.
 func (*HTTPLoader) Refresh(
 	ctx context.Context,
-	luoguSession *session.LuoguSession,
+	requester port.AuthorizedRequester,
 ) (RuntimeSnapshot, error) {
-	if luoguSession == nil {
+	if isNilRequester(requester) {
 		return RuntimeSnapshot{}, domain.Wrap(
 			domain.ErrUsage,
 			"refresh runtime config",
-			fmt.Errorf("session is nil"),
+			fmt.Errorf("requester is nil"),
 		)
 	}
 	headers := http.Header{}
 	headers.Set("Accept", "application/json, text/plain, */*")
 	headers.Set("X-Requested-With", "XMLHttpRequest")
-	response, err := luoguSession.Do(ctx, port.AuthorizedRequest{
+	response, err := requester.Do(ctx, port.AuthorizedRequest{
 		Method: http.MethodGet,
 		Path:   runtimeConfigPath,
 		Header: headers,
@@ -97,6 +97,14 @@ func (*HTTPLoader) Refresh(
 		return RuntimeSnapshot{}, err
 	}
 	return snapshot, nil
+}
+
+func isNilRequester(requester port.AuthorizedRequester) bool {
+	if requester == nil {
+		return true
+	}
+	value := reflect.ValueOf(requester)
+	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
 // DefaultSnapshot returns the embedded fallback snapshot used before a runtime

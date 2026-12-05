@@ -37,6 +37,15 @@ func TestCoverageHTTPLoaderRefreshNilSession(t *testing.T) {
 	if !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("error category = %v, want ErrUsage", err)
 	}
+
+	var typedNil *session.LuoguSession
+	_, err = loader.Refresh(context.Background(), typedNil)
+	if err == nil {
+		t.Fatal("Refresh accepted a typed nil session")
+	}
+	if !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("typed nil error category = %v, want ErrUsage", err)
+	}
 }
 
 func TestCoverageHTTPLoaderRefreshSuccess(t *testing.T) {

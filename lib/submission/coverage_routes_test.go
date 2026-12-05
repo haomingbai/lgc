@@ -200,3 +200,13 @@ func TestCoverageExpandSubmitRouteTrimsAndEscapes(t *testing.T) {
 		t.Fatalf("route = %q", route)
 	}
 }
+
+func TestCoverageExpandSubmitRouteRejectsDotSegments(t *testing.T) {
+	for _, problemID := range []string{".", "..", " . ", " .. "} {
+		if route, err := expandSubmitRoute("/fe/api/problem/submit/{pid}", problemID); err == nil {
+			t.Fatalf("expandSubmitRoute(%q) = %q, want error", problemID, route)
+		} else if !errors.Is(err, domain.ErrUsage) {
+			t.Fatalf("expandSubmitRoute(%q) error = %v, want ErrUsage", problemID, err)
+		}
+	}
+}

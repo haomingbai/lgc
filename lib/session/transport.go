@@ -71,13 +71,43 @@ func (s *LuoguSession) do(
 		defer cancel()
 	}
 
+	request, err := buildHTTPRequest(requestContext, method, requestURL, header, body)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+
+	response, err := s.client.Do(request)
+	if err != nil {
+		if response != nil && response.Body != nil {
+			_ = response.Body.Close()
+		}
+		return 0, nil, nil, classifyTransportError(method, path, err)
+	}
+	defer func() {
+		_ = response.Body.Close()
+	}()
+
+	data, err := readBounded(response.Body, maxResponseBody)
+	if err != nil {
+		return 0, nil, nil, classifyResponseReadError(method, path, err)
+	}
+	return response.StatusCode, response.Header.Clone(), data, nil
+}
+
+func buildHTTPRequest(
+	ctx context.Context,
+	method string,
+	requestURL *url.URL,
+	header http.Header,
+	body []byte,
+) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	request, err := http.NewRequestWithContext(requestContext, method, requestURL.String(), reader)
+	request, err := http.NewRequestWithContext(ctx, method, requestURL.String(), reader)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("session request: %w", err)
+		return nil, fmt.Errorf("session request: %w", err)
 	}
 	headers := header.Clone()
 	if headers == nil {
@@ -95,35 +125,27 @@ func (s *LuoguSession) do(
 	if body != nil {
 		request.ContentLength = int64(len(body))
 	}
+	return request, nil
+}
 
-	response, err := s.client.Do(request)
-	if err != nil {
-		if response != nil && response.Body != nil {
-			_ = response.Body.Close()
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, nil, err
-		}
-		if errors.Is(err, errCrossOriginRedirect) || errors.Is(err, errTooManyRedirects) {
-			return 0, nil, nil, domain.Wrap(domain.ErrMalformedUpstream, "session request", err)
-		}
-		return 0, nil, nil, fmt.Errorf("session request %s %s: %w", method, path, err)
+func classifyTransportError(method, path string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
-	defer func() {
-		_ = response.Body.Close()
-	}()
+	if errors.Is(err, errCrossOriginRedirect) || errors.Is(err, errTooManyRedirects) {
+		return domain.Wrap(domain.ErrMalformedUpstream, "session request", err)
+	}
+	return fmt.Errorf("session request %s %s: %w", method, path, err)
+}
 
-	data, err := readBounded(response.Body, maxResponseBody)
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, nil, nil, err
-		}
-		if errors.Is(err, errBodyTooLarge) {
-			return 0, nil, nil, domain.Wrap(domain.ErrMalformedUpstream, "session response", err)
-		}
-		return 0, nil, nil, fmt.Errorf("session response %s %s: %w", method, path, err)
+func classifyResponseReadError(method, path string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
 	}
-	return response.StatusCode, response.Header.Clone(), data, nil
+	if errors.Is(err, errBodyTooLarge) {
+		return domain.Wrap(domain.ErrMalformedUpstream, "session response", err)
+	}
+	return fmt.Errorf("session response %s %s: %w", method, path, err)
 }
 
 // resolve builds a same-origin absolute URL from a root-relative path.

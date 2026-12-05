@@ -137,3 +137,48 @@ func TestLoginAttemptBound(t *testing.T) {
 		t.Fatalf("password posts = %d, want 3", posts)
 	}
 }
+
+func TestLoginCaptchaRetriesOption(t *testing.T) {
+	intPtr := func(value int) *int { return &value }
+	cases := []struct {
+		name      string
+		retries   *int
+		wantPosts int32
+	}{
+		{name: "nil uses default", retries: nil, wantPosts: 3},
+		{name: "zero retries", retries: intPtr(0), wantPosts: 1},
+		{name: "negative clamped to zero", retries: intPtr(-2), wantPosts: 1},
+		{name: "one retry", retries: intPtr(1), wantPosts: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var posts int32
+			server := loginTestServer(
+				t,
+				`{"errorType":"CaptchaChallengeException"}`,
+				&posts,
+			)
+			instance, err := NewSession(SessionOptions{
+				BaseURL:        server.URL,
+				RequestTimeout: 2 * time.Second,
+				CaptchaSolver:  &fakeSolver{answer: "abcd"},
+				CaptchaRetries: tc.retries,
+			})
+			if err != nil {
+				t.Fatalf("NewSession: %v", err)
+			}
+			defer instance.Close()
+
+			err = instance.Login(context.Background(), Credentials{
+				Account:  "tester",
+				Password: "secret",
+			})
+			if err == nil || !isCategory(err, domain.ErrCaptchaRequired) {
+				t.Fatalf("Login error = %v, want ErrCaptchaRequired", err)
+			}
+			if got := atomic.LoadInt32(&posts); got != tc.wantPosts {
+				t.Fatalf("password posts = %d, want %d", got, tc.wantPosts)
+			}
+		})
+	}
+}
