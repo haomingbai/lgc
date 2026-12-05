@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
-	"github.com/haomingbai/lgc/cmd/internal/configuration"
 	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/session"
 )
@@ -35,16 +33,13 @@ func TestCoverageLoginSuccessWithEnvironmentPassword(t *testing.T) {
 	t.Setenv("LGC_PASSWORD", "secret")
 	store := &covExecutorStore{}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogin,
-			OutputMode: arguments.OutputText,
+		Command: resources.CommandLogin,
+		Profile: "work",
+		Login: &resources.LoginPlan{
+			Account:      "  bob  ",
+			Session:      covExecutorNewLoginSession(t, server.URL),
+			SessionStore: store,
 		},
-		Configuration: configuration.Configuration{
-			Profile: "work",
-			Account: "  bob  ",
-		},
-		LuoguSession: covExecutorNewLoginSession(t, server.URL),
-		SessionStore: store,
 	}
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSuccess {
@@ -86,15 +81,14 @@ func TestCoverageLoginKeepsInputAccountWhenUpstreamOmitsIt(t *testing.T) {
 	t.Setenv("LGC_PASSWORD", "secret")
 	store := &covExecutorStore{}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogin,
-			OutputMode: arguments.OutputJSON,
-			Account:    "bob",
-			AccountSet: true,
+		Command:    resources.CommandLogin,
+		OutputJSON: true,
+		Profile:    "default",
+		Login: &resources.LoginPlan{
+			Account:      "bob",
+			Session:      covExecutorNewLoginSession(t, server.URL),
+			SessionStore: store,
 		},
-		Configuration: configuration.Configuration{Profile: "default"},
-		LuoguSession:  covExecutorNewLoginSession(t, server.URL),
-		SessionStore:  store,
 	}
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSuccess {
@@ -120,15 +114,13 @@ func TestCoverageLoginRejectedIsUnauthenticated(t *testing.T) {
 	t.Setenv("LGC_PASSWORD", "wrong")
 	store := &covExecutorStore{}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogin,
-			OutputMode: arguments.OutputText,
-			Account:    "bob",
-			AccountSet: true,
+		Command: resources.CommandLogin,
+		Profile: "default",
+		Login: &resources.LoginPlan{
+			Account:      "bob",
+			Session:      covExecutorNewLoginSession(t, server.URL),
+			SessionStore: store,
 		},
-		Configuration: configuration.Configuration{Profile: "default"},
-		LuoguSession:  covExecutorNewLoginSession(t, server.URL),
-		SessionStore:  store,
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitAuthentication {
@@ -149,15 +141,13 @@ func TestCoverageLoginMissingLoginPageToken(t *testing.T) {
 	})
 	t.Setenv("LGC_PASSWORD", "secret")
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogin,
-			OutputMode: arguments.OutputText,
-			Account:    "bob",
-			AccountSet: true,
+		Command: resources.CommandLogin,
+		Profile: "default",
+		Login: &resources.LoginPlan{
+			Account:      "bob",
+			Session:      covExecutorNewLoginSession(t, server.URL),
+			SessionStore: &covExecutorStore{},
 		},
-		Configuration: configuration.Configuration{Profile: "default"},
-		LuoguSession:  covExecutorNewLoginSession(t, server.URL),
-		SessionStore:  &covExecutorStore{},
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSubmission {
@@ -177,15 +167,13 @@ func TestCoverageLoginSaveFailureIsPluginError(t *testing.T) {
 	t.Setenv("LGC_PASSWORD", "secret")
 	store := &covExecutorStore{saveErr: errors.New("disk full")}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogin,
-			OutputMode: arguments.OutputText,
-			Account:    "bob",
-			AccountSet: true,
+		Command: resources.CommandLogin,
+		Profile: "default",
+		Login: &resources.LoginPlan{
+			Account:      "bob",
+			Session:      covExecutorNewLoginSession(t, server.URL),
+			SessionStore: store,
 		},
-		Configuration: configuration.Configuration{Profile: "default"},
-		LuoguSession:  covExecutorNewLoginSession(t, server.URL),
-		SessionStore:  store,
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitAuthentication {
@@ -201,31 +189,30 @@ func TestCoverageLoginSaveFailureIsPluginError(t *testing.T) {
 
 func TestCoverageLoginResourcesIncomplete(t *testing.T) {
 	cases := map[string]*resources.ExecutionResources{
+		"nil-plan": {
+			Command: resources.CommandLogin,
+		},
 		"missing-session": {
-			Invocation: arguments.Invocation{
-				Command:    arguments.CommandLogin,
-				OutputMode: arguments.OutputText,
-				Account:    "bob",
-				AccountSet: true,
+			Command: resources.CommandLogin,
+			Login: &resources.LoginPlan{
+				Account:      "bob",
+				SessionStore: &covExecutorStore{},
 			},
-			SessionStore: &covExecutorStore{},
 		},
 		"missing-store": {
-			Invocation: arguments.Invocation{
-				Command:    arguments.CommandLogin,
-				OutputMode: arguments.OutputText,
-				Account:    "bob",
-				AccountSet: true,
+			Command: resources.CommandLogin,
+			Login: &resources.LoginPlan{
+				Account: "bob",
+				Session: func() *session.LuoguSession {
+					created, err := session.NewSession(session.SessionOptions{
+						BaseURL: "http://127.0.0.1:1",
+					})
+					if err != nil {
+						panic(err)
+					}
+					return created
+				}(),
 			},
-			LuoguSession: func() *session.LuoguSession {
-				created, err := session.NewSession(session.SessionOptions{
-					BaseURL: "http://127.0.0.1:1",
-				})
-				if err != nil {
-					panic(err)
-				}
-				return created
-			}(),
 		},
 	}
 	for name, bundle := range cases {
@@ -251,15 +238,13 @@ func TestCoverageLoginPasswordUnavailable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = created.Close() })
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogin,
-			OutputMode: arguments.OutputText,
-			Account:    "bob",
-			AccountSet: true,
+		Command: resources.CommandLogin,
+		Profile: "default",
+		Login: &resources.LoginPlan{
+			Account:      "bob",
+			Session:      created,
+			SessionStore: &covExecutorStore{},
 		},
-		Configuration: configuration.Configuration{Profile: "default"},
-		LuoguSession:  created,
-		SessionStore:  &covExecutorStore{},
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitUsage {
@@ -275,12 +260,8 @@ func TestCoverageLoginPasswordUnavailable(t *testing.T) {
 
 func TestCoverageLoginWhitespaceAccountIsUsage(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogin,
-			OutputMode: arguments.OutputText,
-			Account:    "   ",
-			AccountSet: true,
-		},
+		Command: resources.CommandLogin,
+		Login:   &resources.LoginPlan{Account: "   "},
 	}
 	result, exitCode, _, _ := executeBundle(t, bundle)
 	if exitCode != ExitUsage {
@@ -294,12 +275,9 @@ func TestCoverageLoginWhitespaceAccountIsUsage(t *testing.T) {
 func TestCoverageLogoutSuccess(t *testing.T) {
 	store := &covExecutorStore{}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogout,
-			OutputMode: arguments.OutputText,
-		},
-		Configuration: configuration.Configuration{Profile: "work"},
-		SessionStore:  store,
+		Command: resources.CommandLogout,
+		Profile: "work",
+		Logout:  &resources.LogoutPlan{SessionStore: store},
 	}
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSuccess {
@@ -320,12 +298,10 @@ func TestCoverageLogoutSuccess(t *testing.T) {
 func TestCoverageLogoutDeleteFailure(t *testing.T) {
 	store := &covExecutorStore{deleteErr: errors.New("permission denied")}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogout,
-			OutputMode: arguments.OutputJSON,
-		},
-		Configuration: configuration.Configuration{Profile: "work"},
-		SessionStore:  store,
+		Command:    resources.CommandLogout,
+		OutputJSON: true,
+		Profile:    "work",
+		Logout:     &resources.LogoutPlan{SessionStore: store},
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitAuthentication {
@@ -341,10 +317,7 @@ func TestCoverageLogoutDeleteFailure(t *testing.T) {
 
 func TestCoverageLogoutMissingStore(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogout,
-			OutputMode: arguments.OutputText,
-		},
+		Command: resources.CommandLogout,
 	}
 	result, exitCode, _, _ := executeBundle(t, bundle)
 	if exitCode != ExitInternal {

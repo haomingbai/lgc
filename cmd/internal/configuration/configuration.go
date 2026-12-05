@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -14,26 +13,38 @@ import (
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/platform"
 	"github.com/haomingbai/lgc/lib/port"
-	captchamultimodal "github.com/haomingbai/lgc/plugin/captcha/multimodal"
-	problemhttp "github.com/haomingbai/lgc/plugin/problem/http"
-	sessionfile "github.com/haomingbai/lgc/plugin/sessionstore/file"
 )
 
 const (
-	defaultProfile          = "default"
-	defaultBaseURL          = "https://www.luogu.com.cn"
-	defaultRequestTimeout   = "30s"
-	defaultJudgeTimeout     = "180s"
-	defaultPollInterval     = "1s"
-	defaultCaptchaRetries   = 2
-	defaultMaxResponseBytes = 4194304
+	// DefaultCaptchaProviderID is the default CAPTCHA provider identifier.
+	DefaultCaptchaProviderID = "lgc.captcha.multimodal"
+	// CommandCaptchaProviderID is the external-command CAPTCHA provider identifier.
+	CommandCaptchaProviderID = "lgc.captcha.command"
+	// DefaultSessionStoreProviderID is the default session-store provider identifier.
+	DefaultSessionStoreProviderID = "lgc.sessionstore.file"
+	// DefaultProblemLoaderProviderID is the default problem-loader provider identifier.
+	DefaultProblemLoaderProviderID = "lgc.problem.http"
+
+	defaultProfile        = "default"
+	defaultBaseURL        = "https://www.luogu.com.cn"
+	defaultRequestTimeout = "30s"
+	defaultJudgeTimeout   = "180s"
+	defaultPollInterval   = "1s"
+	defaultCaptchaRetries = 2
 	// thinkingOutputTokens gives the model enough budget to finish reasoning and
 	// still emit the short structured answer. It is applied only when thinking
 	// is explicitly enabled on the command line.
 	thinkingOutputTokens = 4096
 )
 
-var profilePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+// ProviderCatalog describes the registered providers available for
+// configuration defaults and validation.
+type ProviderCatalog interface {
+	HasProvider(kind port.ProviderKind, id string) bool
+	KnownProvider(id string) bool
+	ValidateConfig(id string, config port.ProviderConfig) error
+	DefaultConfigs() map[string]port.ProviderConfig
+}
 
 // PluginSelection contains provider IDs selected by configuration.
 type PluginSelection struct {
@@ -82,38 +93,44 @@ type Configuration struct {
 }
 
 // Reader selects, loads, and validates one configuration file.
-type Reader struct{}
+type Reader struct {
+	catalog ProviderCatalog
+}
 
-// NewReader creates a configuration reader.
-func NewReader() *Reader {
-	return &Reader{}
+// NewReader creates a configuration reader backed by catalog. A nil catalog
+// omits provider default configurations and provider-specific validation.
+func NewReader(catalog ProviderCatalog) *Reader {
+	return &Reader{catalog: catalog}
+}
+
+// DefaultFile returns the default configuration document for this reader's
+// provider catalog.
+func (r *Reader) DefaultFile() File {
+	return DefaultFile(r.catalog)
 }
 
 // Read consumes the argument stage's invocation and returns validated config.
-func (*Reader) Read(
+func (r *Reader) Read(
 	_ context.Context,
 	invocation arguments.Invocation,
 ) (Configuration, error) {
-	file := DefaultFile()
-	path := ""
-
 	switch invocation.Command {
 	case arguments.CommandHelp, arguments.CommandVersion:
 		// Static information commands never touch configuration storage and
 		// must succeed even when no configuration environment is available.
-		return defaultConfiguration(), nil
+		return defaultConfiguration(r.catalog), nil
 	}
 
 	resolvedPath, err := resolvePath(invocation)
 	if err != nil {
 		return Configuration{}, err
 	}
-	path = resolvedPath
 
+	file := DefaultFile(r.catalog)
 	skipLoad := invocation.Command == arguments.CommandConfigInit ||
 		invocation.Command == arguments.CommandConfigPath
 	if !skipLoad {
-		loaded, found, err := loadFile(path, invocation.ConfigPathSet)
+		loaded, found, err := loadFile(resolvedPath, invocation.ConfigPathSet, r.catalog)
 		if err != nil {
 			return Configuration{}, err
 		}
@@ -128,11 +145,7 @@ func (*Reader) Read(
 		return Configuration{}, err
 	}
 
-	configurationValue, err := finalize(effective, path, &raw)
-	if err != nil {
-		return Configuration{}, err
-	}
-	return configurationValue, nil
+	return finalize(effective, resolvedPath, &raw, r.catalog)
 }
 
 // DefaultPath returns the platform configuration path used when no explicit
@@ -145,8 +158,13 @@ func DefaultPath() (string, error) {
 	return path, nil
 }
 
-// DefaultFile returns the configuration written by "config init".
-func DefaultFile() File {
+// DefaultFile returns the configuration written by "config init". When catalog
+// is non-nil, registered provider defaults populate PluginConfig.
+func DefaultFile(catalog ProviderCatalog) File {
+	var pluginConfigs map[string]port.ProviderConfig
+	if catalog != nil {
+		pluginConfigs = cloneProviderConfigs(catalog.DefaultConfigs())
+	}
 	return File{
 		Profile:        defaultProfile,
 		BaseURL:        defaultBaseURL,
@@ -155,19 +173,19 @@ func DefaultFile() File {
 		PollInterval:   defaultPollInterval,
 		CaptchaRetries: defaultCaptchaRetries,
 		Plugins: PluginSelection{
-			Captcha:       captchamultimodal.ProviderID,
-			SessionStore:  sessionfile.ProviderID,
+			Captcha:       DefaultCaptchaProviderID,
+			SessionStore:  DefaultSessionStoreProviderID,
 			RecordUpdate:  "",
-			ProblemLoader: problemhttp.ProviderID,
+			ProblemLoader: DefaultProblemLoaderProviderID,
 		},
-		PluginConfig: defaultPluginConfigs(),
+		PluginConfig: pluginConfigs,
 	}
 }
 
 // defaultConfiguration returns the built-in configuration without touching the
 // filesystem. It is used by commands that never read a configuration file.
-func defaultConfiguration() Configuration {
-	file := DefaultFile()
+func defaultConfiguration(catalog ProviderCatalog) Configuration {
+	file := DefaultFile(catalog)
 	return Configuration{
 		Profile:        file.Profile,
 		BaseURL:        strings.TrimRight(file.BaseURL, "/"),
@@ -211,8 +229,13 @@ func EffectiveFile(configurationValue Configuration) File {
 	return file
 }
 
-func finalize(file File, path string, raw *File) (Configuration, error) {
-	if err := validateFile(file); err != nil {
+func finalize(
+	file File,
+	path string,
+	raw *File,
+	catalog ProviderCatalog,
+) (Configuration, error) {
+	if err := validateFile(file, catalog); err != nil {
 		return Configuration{}, err
 	}
 

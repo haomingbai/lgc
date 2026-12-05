@@ -6,52 +6,31 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
+	"github.com/haomingbai/lgc/cmd/internal/resources"
 )
 
-// covExecutorErrorReader fails every read.
 type covExecutorErrorReader struct{}
 
 func (covExecutorErrorReader) Read([]byte) (int, error) {
 	return 0, errors.New("input broken")
 }
 
-func TestCoverageReadPasswordStdinFlagCombinations(t *testing.T) {
+func TestCoverageReadPasswordStdinDisabledUsesEnvironment(t *testing.T) {
 	t.Setenv(defaultPasswordEnvironment, "from-environment")
-	cases := []struct {
-		name       string
-		invocation arguments.Invocation
-	}{
-		{
-			name: "stdin-true-but-not-set",
-			invocation: arguments.Invocation{
-				PasswordStdin: true,
-			},
-		},
-		{
-			name: "stdin-set-but-false",
-			invocation: arguments.Invocation{
-				PasswordStdinSet: true,
-			},
-		},
+	password, err := newPasswordExecutor("stdin-value\n").readPassword(&resources.LoginPlan{
+		PasswordStdin: false,
+	})
+	if err != nil {
+		t.Fatalf("readPassword: %v", err)
 	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			password, err := newPasswordExecutor("stdin-value\n").
-				readPassword(testCase.invocation)
-			if err != nil {
-				t.Fatalf("readPassword: %v", err)
-			}
-			if password != "from-environment" {
-				t.Fatalf("password = %q", password)
-			}
-		})
+	if password != "from-environment" {
+		t.Fatalf("password = %q", password)
 	}
 }
 
 func TestCoverageReadPasswordStdinCarriageReturn(t *testing.T) {
 	password, err := newPasswordExecutor("secret\r\n").readPassword(
-		arguments.Invocation{PasswordStdin: true, PasswordStdinSet: true},
+		&resources.LoginPlan{PasswordStdin: true},
 	)
 	if err != nil {
 		t.Fatalf("readPassword: %v", err)
@@ -64,7 +43,7 @@ func TestCoverageReadPasswordStdinCarriageReturn(t *testing.T) {
 func TestCoverageReadPasswordStdinAtLimit(t *testing.T) {
 	input := strings.Repeat("a", maxPasswordInputBytes)
 	password, err := newPasswordExecutor(input).readPassword(
-		arguments.Invocation{PasswordStdin: true, PasswordStdinSet: true},
+		&resources.LoginPlan{PasswordStdin: true},
 	)
 	if err != nil {
 		t.Fatalf("readPassword: %v", err)
@@ -76,9 +55,7 @@ func TestCoverageReadPasswordStdinAtLimit(t *testing.T) {
 
 func TestCoverageReadPasswordStdinReadError(t *testing.T) {
 	executor := NewExecutorWithStreams(nil, nil, covExecutorErrorReader{})
-	_, err := executor.readPassword(
-		arguments.Invocation{PasswordStdin: true, PasswordStdinSet: true},
-	)
+	_, err := executor.readPassword(&resources.LoginPlan{PasswordStdin: true})
 	if !errorsIsUsage(err) {
 		t.Fatalf("error = %v, want usage", err)
 	}
@@ -90,9 +67,7 @@ func TestCoverageReadPasswordStdinReadError(t *testing.T) {
 func TestCoverageReadPasswordNilStdin(t *testing.T) {
 	executor := NewExecutorWithStreams(nil, nil, strings.NewReader("x"))
 	executor.stdin = nil
-	_, err := executor.readPassword(
-		arguments.Invocation{PasswordStdin: true, PasswordStdinSet: true},
-	)
+	_, err := executor.readPassword(&resources.LoginPlan{PasswordStdin: true})
 	if !errorsIsUsage(err) {
 		t.Fatalf("error = %v, want usage", err)
 	}
@@ -103,7 +78,7 @@ func TestCoverageReadPasswordNilStdin(t *testing.T) {
 
 func TestCoverageReadPasswordEmptyEnvironment(t *testing.T) {
 	t.Setenv(defaultPasswordEnvironment, "")
-	_, err := newPasswordExecutor("").readPassword(arguments.Invocation{})
+	_, err := newPasswordExecutor("").readPassword(&resources.LoginPlan{})
 	if !errorsIsUsage(err) {
 		t.Fatalf("error = %v, want usage", err)
 	}
@@ -123,7 +98,7 @@ func TestCoverageReadPasswordNonTerminalFile(t *testing.T) {
 		_ = writeEnd.Close()
 	})
 	executor := NewExecutorWithStreams(nil, nil, readEnd)
-	_, err = executor.readPassword(arguments.Invocation{})
+	_, err = executor.readPassword(&resources.LoginPlan{})
 	if !errorsIsUsage(err) {
 		t.Fatalf("error = %v, want usage", err)
 	}
@@ -134,7 +109,7 @@ func TestCoverageReadPasswordNonTerminalFile(t *testing.T) {
 
 func TestCoverageReadPasswordStdinInternalCarriageReturn(t *testing.T) {
 	_, err := newPasswordExecutor("first\rsecond").readPassword(
-		arguments.Invocation{PasswordStdin: true, PasswordStdinSet: true},
+		&resources.LoginPlan{PasswordStdin: true},
 	)
 	if !errorsIsUsage(err) {
 		t.Fatalf("error = %v, want usage", err)

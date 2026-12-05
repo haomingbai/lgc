@@ -28,17 +28,10 @@ func resolvePath(invocation arguments.Invocation) (string, error) {
 // loadFile reads and strictly decodes one configuration file. A missing
 // default file is reported as an absent value; a missing explicit file is an
 // error.
-func loadFile(path string, explicit bool) (File, bool, error) {
+func loadFile(path string, explicit bool, catalog ProviderCatalog) (File, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			if explicit {
-				return File{}, false, domain.Wrap(
-					domain.ErrUsage,
-					fmt.Sprintf("read configuration %s", path),
-					err,
-				)
-			}
+		if errors.Is(err, fs.ErrNotExist) && !explicit {
 			return File{}, false, nil
 		}
 		return File{}, false, domain.Wrap(
@@ -48,7 +41,7 @@ func loadFile(path string, explicit bool) (File, bool, error) {
 		)
 	}
 
-	file := DefaultFile()
+	file := DefaultFile(catalog)
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&file); err != nil {
@@ -66,7 +59,7 @@ func loadFile(path string, explicit bool) (File, bool, error) {
 			errors.New("unexpected trailing data"),
 		)
 	}
-	mergeDefaultProviderConfigs(data, &file)
+	mergeDefaultProviderConfigs(data, &file, catalog)
 	return file, true, nil
 }
 
@@ -74,17 +67,20 @@ func loadFile(path string, explicit bool) (File, bool, error) {
 // configuration object over its built-in defaults. Encoding/json replaces a
 // whole map value when the document supplies one, so a partial provider
 // document would otherwise discard the defaults for its omitted fields.
-func mergeDefaultProviderConfigs(data []byte, file *File) {
+func mergeDefaultProviderConfigs(data []byte, file *File, catalog ProviderCatalog) {
 	var document struct {
 		PluginConfig map[string]json.RawMessage `json:"plugin_config"`
 	}
 	if err := json.Unmarshal(data, &document); err != nil {
 		return
 	}
-	defaults := DefaultFile().PluginConfig
+	defaults := DefaultFile(catalog).PluginConfig
 	for providerID, raw := range document.PluginConfig {
 		value := strings.TrimSpace(string(raw))
 		if value == "" || value == "null" {
+			if file.PluginConfig == nil {
+				file.PluginConfig = make(map[string]port.ProviderConfig)
+			}
 			file.PluginConfig[providerID] = nil
 			continue
 		}

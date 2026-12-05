@@ -3,11 +3,11 @@ package executor
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/domain"
 )
@@ -82,6 +82,41 @@ func TestCoverageExitCodeForWrappedErrors(t *testing.T) {
 	}
 }
 
+func TestCoverageWriteErrorModes(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	exec := NewExecutorWithStreams(&stdout, &stderr, nil)
+
+	res, code := exec.WriteError("submit", true, nil)
+	if code != ExitSuccess || !res.OK {
+		t.Fatalf("nil WriteError = %+v, %d", res, code)
+	}
+
+	res, code = exec.WriteError("submit", true, domain.Wrap(domain.ErrUsage, "args", errors.New("bad")))
+	if code != ExitUsage || res.OK || res.Error == nil || res.Error.Category != "usage" {
+		t.Fatalf("JSON WriteError = %+v, %d", res, code)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("JSON WriteError wrote to stderr: %q", stderr.String())
+	}
+	var decoded Result
+	if err := json.Unmarshal(stdout.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode WriteError JSON: %v", err)
+	}
+	if decoded.SchemaVersion != schemaVersion || decoded.Command != "submit" || decoded.OK {
+		t.Fatalf("decoded envelope = %+v", decoded)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	res, code = exec.WriteError("login", false, domain.Wrap(domain.ErrUnauthenticated, "auth", errors.New("expired")))
+	if code != ExitAuthentication || res.OK {
+		t.Fatalf("text WriteError = %+v, %d", res, code)
+	}
+	if stdout.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("expired")) {
+		t.Fatalf("text WriteError stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
 func TestCoverageExecuteNilBundle(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -131,10 +166,8 @@ func TestCoverageExecuteJSONWriteFailure(t *testing.T) {
 		nil,
 	)
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandVersion,
-			OutputMode: arguments.OutputJSON,
-		},
+		Command:    resources.CommandVersion,
+		OutputJSON: true,
 	}
 	result, exitCode := executor.Execute(context.Background(), bundle)
 	if exitCode != ExitInternal {
@@ -171,15 +204,12 @@ func TestCoverageExecuteNullBundleTextFields(t *testing.T) {
 	var stderr bytes.Buffer
 	executor := NewExecutorWithStreams(nil, &stderr, nil)
 	result, exitCode := executor.Execute(context.Background(), &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandVersion,
-			OutputMode: arguments.OutputText,
-		},
+		Command: resources.CommandVersion,
 	})
 	if exitCode != ExitSuccess {
 		t.Fatalf("exit = %d", exitCode)
 	}
-	if result.Command != arguments.CommandVersion {
+	if result.Command != resources.CommandVersion {
 		t.Fatalf("command = %q", result.Command)
 	}
 }

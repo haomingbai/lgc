@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/domain"
 )
@@ -17,8 +16,9 @@ import (
 // schemaVersion is the structured-result envelope version.
 const schemaVersion = 1
 
-// Version is the LGC release version reported by "lgc version".
-const Version = "0.2.0-dev"
+// Version is the LGC release version reported by "lgc version". Release builds
+// may override it at link time with -ldflags "-X .../executor.Version=...".
+var Version = "0.2.0-dev"
 
 // ExitCode is the stable process exit category.
 type ExitCode int
@@ -40,11 +40,11 @@ type ErrorInfo struct {
 
 // Result is the versioned machine-readable command result.
 type Result struct {
-	SchemaVersion int               `json:"schema_version"`
-	Command       arguments.Command `json:"command"`
-	OK            bool              `json:"ok"`
-	Data          any               `json:"data,omitempty"`
-	Error         *ErrorInfo        `json:"error,omitempty"`
+	SchemaVersion int        `json:"schema_version"`
+	Command       string     `json:"command"`
+	OK            bool       `json:"ok"`
+	Data          any        `json:"data,omitempty"`
+	Error         *ErrorInfo `json:"error,omitempty"`
 }
 
 // Executor owns command workflow execution, output, and exit classification.
@@ -75,24 +75,46 @@ func NewExecutorWithStreams(output, stderr io.Writer, stdin io.Reader) *Executor
 	return &Executor{output: output, stderr: stderr, stdin: stdin}
 }
 
+// WriteError emits a failure produced before command execution using the same
+// JSON envelope or stderr diagnostic format as Execute.
+func (e *Executor) WriteError(
+	command string,
+	jsonOutput bool,
+	err error,
+) (Result, ExitCode) {
+	if err == nil {
+		return Result{
+			SchemaVersion: schemaVersion,
+			Command:       command,
+			OK:            true,
+		}, ExitSuccess
+	}
+	result := Result{
+		SchemaVersion: schemaVersion,
+		Command:       command,
+		OK:            false,
+		Error: &ErrorInfo{
+			Category: errorCategory(err),
+			Message:  err.Error(),
+		},
+	}
+	if jsonOutput {
+		if writeErr := e.writeJSON(result); writeErr != nil {
+			return result, ExitInternal
+		}
+	} else {
+		e.writeDiagnostic(err)
+	}
+	return result, ExitCodeForError(err)
+}
+
 // Execute runs the selected workflow against an already-generated bundle.
 func (e *Executor) Execute(
 	ctx context.Context,
 	bundle *resources.ExecutionResources,
 ) (Result, ExitCode) {
 	if bundle == nil {
-		result := Result{
-			SchemaVersion: schemaVersion,
-			OK:            false,
-			Error: &ErrorInfo{
-				Category: "internal",
-				Message:  "missing execution resources",
-			},
-		}
-		if err := e.writeJSON(result); err != nil {
-			return result, ExitInternal
-		}
-		return result, ExitInternal
+		return e.WriteError("", true, internalError("missing execution resources"))
 	}
 	// The executor owns bundle cleanup on every path. Close is idempotent, so
 	// the process entry point may also defer it defensively.
@@ -100,12 +122,10 @@ func (e *Executor) Execute(
 		_ = bundle.Close()
 	}()
 
-	invocation := bundle.Invocation
 	data, runErr := e.run(ctx, bundle)
-
 	result := Result{
 		SchemaVersion: schemaVersion,
-		Command:       invocation.Command,
+		Command:       bundle.Command,
 		OK:            runErr == nil,
 		Data:          data,
 	}
@@ -116,7 +136,7 @@ func (e *Executor) Execute(
 		}
 	}
 
-	if e.usesJSONOutput(invocation) {
+	if bundle.OutputJSON {
 		if err := e.writeJSON(result); err != nil {
 			return result, ExitInternal
 		}
@@ -133,13 +153,6 @@ func (e *Executor) Execute(
 		return result, ExitCodeForError(runErr)
 	}
 	return result, ExitSuccess
-}
-
-func (e *Executor) usesJSONOutput(invocation arguments.Invocation) bool {
-	if invocation.OutputMode == arguments.OutputJSON {
-		return true
-	}
-	return invocation.Command == arguments.CommandProblem && invocation.RawProblem
 }
 
 func (e *Executor) writeJSON(result Result) error {

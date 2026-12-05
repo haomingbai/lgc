@@ -2,10 +2,85 @@ package arguments
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/pflag"
 )
+
+// HasJSONFlag reports whether raw arguments request JSON output (via --json,
+// -j, --raw, or -r) even when full argument parsing fails. Option values and
+// tokens after "--" are skipped.
+func HasJSONFlag(argv []string) bool {
+	flagSet, _ := newParserFlagSet()
+	enabled := false
+	for index := 0; index < len(argv); index++ {
+		argument := argv[index]
+		if argument == "--" {
+			break
+		}
+		if len(argument) < 2 || argument[0] != '-' {
+			continue
+		}
+		if strings.HasPrefix(argument, "--") {
+			if scanLongJSONFlag(flagSet, argument[2:], &enabled) && index+1 < len(argv) {
+				index++
+			}
+			continue
+		}
+		if scanShortJSONFlags(flagSet, argument[1:], &enabled) && index+1 < len(argv) {
+			index++
+		}
+	}
+	return enabled
+}
+
+func scanLongJSONFlag(flagSet *pflag.FlagSet, token string, enabled *bool) bool {
+	name, value, hasEquals := strings.Cut(token, "=")
+	if name == "json" || name == "raw" {
+		if !hasEquals {
+			*enabled = true
+		} else if parsed, err := strconv.ParseBool(value); err == nil {
+			*enabled = parsed
+		}
+		return false
+	}
+	if hasEquals {
+		return false
+	}
+	return flagTakesValue(flagSet.Lookup(name))
+}
+
+func scanShortJSONFlags(flagSet *pflag.FlagSet, shorthands string, enabled *bool) bool {
+	name, _, _ := strings.Cut(shorthands, "=")
+	if len(name) > 1 && flagSet.Lookup(name) != nil {
+		return false
+	}
+	for len(shorthands) > 0 {
+		ch := shorthands[:1]
+		flagValue := flagSet.ShorthandLookup(ch)
+		if flagValue == nil {
+			return false
+		}
+		rest := shorthands[1:]
+		if value, hasEquals := strings.CutPrefix(rest, "="); hasEquals {
+			if ch == "j" || ch == "r" {
+				if parsed, err := strconv.ParseBool(value); err == nil {
+					*enabled = parsed
+				}
+			}
+			return false
+		}
+		if flagValue.NoOptDefVal == "" {
+			return len(rest) == 0
+		}
+		if ch == "j" || ch == "r" {
+			*enabled = true
+		}
+		shorthands = rest
+	}
+	return false
+}
 
 // singleDashLongOption reports a single-hyphen token that spells a long
 // option, such as "-json". pflag would otherwise read it as a shorthand

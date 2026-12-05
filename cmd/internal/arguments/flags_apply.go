@@ -3,11 +3,23 @@ package arguments
 import (
 	"regexp"
 	"strings"
+
+	"github.com/haomingbai/lgc/lib/domain"
 )
 
 var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func applyCommonFlags(invocation *Invocation, values *commandFlags, set map[string]bool) error {
+	if err := applyCoreCommonFlags(invocation, values, set); err != nil {
+		return err
+	}
+	if err := applyTimeoutFlags(invocation, values, set); err != nil {
+		return err
+	}
+	return applyCaptchaCommonFlags(invocation, values, set)
+}
+
+func applyCoreCommonFlags(invocation *Invocation, values *commandFlags, set map[string]bool) error {
 	if set["config"] {
 		if strings.TrimSpace(values.configPath) == "" {
 			return usageError("--config requires a non-empty path")
@@ -25,6 +37,10 @@ func applyCommonFlags(invocation *Invocation, values *commandFlags, set map[stri
 	if values.jsonOutput {
 		invocation.OutputMode = OutputJSON
 	}
+	return nil
+}
+
+func applyTimeoutFlags(invocation *Invocation, values *commandFlags, set map[string]bool) error {
 	if set["request-timeout"] {
 		if values.requestTimeout <= 0 {
 			return usageError("--request-timeout must be positive")
@@ -46,6 +62,14 @@ func applyCommonFlags(invocation *Invocation, values *commandFlags, set map[stri
 		invocation.PollInterval = values.pollInterval
 		invocation.PollIntervalSet = true
 	}
+	return nil
+}
+
+func applyCaptchaCommonFlags(
+	invocation *Invocation,
+	values *commandFlags,
+	set map[string]bool,
+) error {
 	if set["captcha-provider"] {
 		if strings.TrimSpace(values.captchaProvider) == "" {
 			return usageError("--captcha-provider requires a non-empty provider ID")
@@ -71,6 +95,14 @@ func applyCommonFlags(invocation *Invocation, values *commandFlags, set map[stri
 		invocation.CaptchaArgs = append([]string(nil), values.captchaArgs...)
 		invocation.CaptchaArgsSet = true
 	}
+	return applyMultimodalCaptchaFlags(invocation, values, set)
+}
+
+func applyMultimodalCaptchaFlags(
+	invocation *Invocation,
+	values *commandFlags,
+	set map[string]bool,
+) error {
 	if set["captcha-endpoint"] {
 		if strings.TrimSpace(values.captchaEndpoint) == "" {
 			return usageError("--captcha-endpoint requires a non-empty URL")
@@ -110,127 +142,163 @@ func applyCommandFlags(
 
 	switch command {
 	case CommandLogin:
-		if len(positionals) != 0 {
-			return usageError("login does not accept positional arguments: %s", strings.Join(positionals, " "))
-		}
-		if set["account"] {
-			if strings.TrimSpace(values.account) == "" {
-				return usageError("--account requires a non-empty account name")
-			}
-			invocation.Account = values.account
-			invocation.AccountSet = true
-		}
-		if set["password-env"] {
-			if !environmentNamePattern.MatchString(values.passwordEnv) {
-				return usageError("--password-env requires a valid environment variable name")
-			}
-			invocation.PasswordEnv = values.passwordEnv
-			invocation.PasswordEnvSet = true
-		}
-		if set["password-stdin"] {
-			invocation.PasswordStdin = values.passwordStdin
-			invocation.PasswordStdinSet = true
-		}
-		if invocation.PasswordStdin && invocation.PasswordEnvSet {
-			return usageError("--password-env and --password-stdin cannot be used together")
-		}
-	case CommandLogout:
-		if len(positionals) != 0 {
-			return usageError("logout does not accept positional arguments: %s", strings.Join(positionals, " "))
-		}
+		return applyLoginFlags(invocation, values, set, positionals)
 	case CommandSubmit:
-		if set["problem"] {
-			if len(positionals) != 0 {
-				return usageError("the problem ID is given both positionally and with --problem")
-			}
-			invocation.ProblemID = values.problem
-			invocation.ProblemIDSet = true
-		} else if len(positionals) > 1 {
-			return usageError("submit accepts one positional problem ID, got %d", len(positionals))
-		} else if len(positionals) == 1 {
-			invocation.ProblemID = positionals[0]
-			invocation.ProblemIDSet = true
-		}
-		if !invocation.ProblemIDSet {
-			return usageError("submit requires a problem ID: pass it positionally or with --problem")
-		}
-		if err := validateProblemID(invocation.ProblemID); err != nil {
-			return err
-		}
-		if set["lang"] {
-			if strings.TrimSpace(values.language) == "" {
-				return usageError("--lang requires a non-empty language ID or name")
-			}
-			invocation.Language = values.language
-			invocation.LanguageSet = true
-		}
-		sources := 0
-		if set["source"] {
-			if strings.TrimSpace(values.sourcePath) == "" {
-				return usageError("--source requires a non-empty file path")
-			}
-			invocation.SourcePath = values.sourcePath
-			invocation.SourcePathSet = true
-			sources++
-		}
-		if set["code"] {
-			invocation.SourceCode = values.sourceCode
-			invocation.SourceCodeSet = true
-			sources++
-		}
-		if set["stdin"] {
-			invocation.SourceStdin = values.sourceStdin
-			invocation.SourceStdinSet = true
-			if values.sourceStdin {
-				sources++
-			}
-		}
-		switch {
-		case sources == 0:
-			return usageError("submit requires exactly one of --source, --code, or --stdin")
-		case sources > 1:
-			return usageError("--source, --code, and --stdin cannot be used together")
-		}
-		if set["o2"] {
-			invocation.RequestO2 = values.requestO2
-			invocation.RequestO2Set = true
-		}
-		if set["no-wait"] {
-			invocation.Wait = !values.noWait
-			invocation.WaitSet = true
-		}
+		return applySubmitFlags(invocation, values, set, positionals)
 	case CommandProblem:
-		if set["problem"] {
-			if len(positionals) != 0 {
-				return usageError("the problem ID is given both positionally and with --problem")
-			}
-			invocation.ProblemID = values.problem
-			invocation.ProblemIDSet = true
-		} else if len(positionals) > 1 {
-			return usageError("problem accepts one positional problem ID, got %d", len(positionals))
-		} else if len(positionals) == 1 {
-			invocation.ProblemID = positionals[0]
-			invocation.ProblemIDSet = true
-		}
-		if !invocation.ProblemIDSet {
-			return usageError("problem requires a problem ID: pass it positionally or with --problem")
-		}
-		if err := validateProblemID(invocation.ProblemID); err != nil {
-			return err
-		}
-		if set["raw"] {
-			invocation.RawProblem = values.raw
-			invocation.RawProblemSet = true
-		}
-	case CommandVersion, CommandConfigInit, CommandConfigShow, CommandConfigPath:
+		return applyProblemFlags(invocation, values, set, positionals)
+	case CommandLogout, CommandVersion, CommandConfigInit, CommandConfigShow, CommandConfigPath:
 		if len(positionals) != 0 {
-			return usageError("%s does not accept positional arguments: %s", command, strings.Join(positionals, " "))
+			return usageError(
+				"%s does not accept positional arguments: %s",
+				command,
+				strings.Join(positionals, " "),
+			)
 		}
-	case CommandHelp:
-		// Help is handled before this function.
-		return invalidCommandError(command)
+		return nil
 	default:
 		return invalidCommandError(command)
+	}
+}
+
+func applyLoginFlags(
+	invocation *Invocation,
+	values *commandFlags,
+	set map[string]bool,
+	positionals []string,
+) error {
+	if len(positionals) != 0 {
+		return usageError(
+			"login does not accept positional arguments: %s",
+			strings.Join(positionals, " "),
+		)
+	}
+	if set["account"] {
+		if strings.TrimSpace(values.account) == "" {
+			return usageError("--account requires a non-empty account name")
+		}
+		invocation.Account = values.account
+		invocation.AccountSet = true
+	}
+	if set["password-env"] {
+		if !environmentNamePattern.MatchString(values.passwordEnv) {
+			return usageError("--password-env requires a valid environment variable name")
+		}
+		invocation.PasswordEnv = values.passwordEnv
+		invocation.PasswordEnvSet = true
+	}
+	if set["password-stdin"] {
+		invocation.PasswordStdin = values.passwordStdin
+		invocation.PasswordStdinSet = true
+	}
+	if invocation.PasswordStdin && invocation.PasswordEnvSet {
+		return usageError("--password-env and --password-stdin cannot be used together")
+	}
+	return nil
+}
+
+func applySubmitFlags(
+	invocation *Invocation,
+	values *commandFlags,
+	set map[string]bool,
+	positionals []string,
+) error {
+	if err := applyProblemID(invocation, CommandSubmit, values, set, positionals); err != nil {
+		return err
+	}
+	if set["lang"] {
+		if strings.TrimSpace(values.language) == "" {
+			return usageError("--lang requires a non-empty language ID or name")
+		}
+		invocation.Language = values.language
+		invocation.LanguageSet = true
+	}
+	if err := applySourceFlags(invocation, values, set); err != nil {
+		return err
+	}
+	if set["o2"] {
+		invocation.RequestO2 = values.requestO2
+		invocation.RequestO2Set = true
+	}
+	if set["no-wait"] {
+		invocation.Wait = !values.noWait
+		invocation.WaitSet = true
+	}
+	return nil
+}
+
+func applySourceFlags(invocation *Invocation, values *commandFlags, set map[string]bool) error {
+	sources := 0
+	if set["source"] {
+		if strings.TrimSpace(values.sourcePath) == "" {
+			return usageError("--source requires a non-empty file path")
+		}
+		invocation.SourcePath = values.sourcePath
+		invocation.SourcePathSet = true
+		sources++
+	}
+	if set["code"] {
+		invocation.SourceCode = values.sourceCode
+		invocation.SourceCodeSet = true
+		sources++
+	}
+	if set["stdin"] {
+		invocation.SourceStdin = values.sourceStdin
+		invocation.SourceStdinSet = true
+		if values.sourceStdin {
+			sources++
+		}
+	}
+	switch {
+	case sources == 0:
+		return usageError("submit requires exactly one of --source, --code, or --stdin")
+	case sources > 1:
+		return usageError("--source, --code, and --stdin cannot be used together")
+	default:
+		return nil
+	}
+}
+
+func applyProblemFlags(
+	invocation *Invocation,
+	values *commandFlags,
+	set map[string]bool,
+	positionals []string,
+) error {
+	if err := applyProblemID(invocation, CommandProblem, values, set, positionals); err != nil {
+		return err
+	}
+	if set["raw"] {
+		invocation.RawProblem = values.raw
+		invocation.RawProblemSet = true
+	}
+	return nil
+}
+
+func applyProblemID(
+	invocation *Invocation,
+	command Command,
+	values *commandFlags,
+	set map[string]bool,
+	positionals []string,
+) error {
+	if set["problem"] {
+		if len(positionals) != 0 {
+			return usageError("the problem ID is given both positionally and with --problem")
+		}
+		invocation.ProblemID = values.problem
+		invocation.ProblemIDSet = true
+	} else if len(positionals) > 1 {
+		return usageError("%s accepts one positional problem ID, got %d", command, len(positionals))
+	} else if len(positionals) == 1 {
+		invocation.ProblemID = positionals[0]
+		invocation.ProblemIDSet = true
+	}
+	if !invocation.ProblemIDSet {
+		return usageError("%s requires a problem ID: pass it positionally or with --problem", command)
+	}
+	if err := domain.ValidateProblemID(invocation.ProblemID); err != nil {
+		return domain.Wrap(domain.ErrUsage, "arguments", err)
 	}
 	return nil
 }
@@ -257,26 +325,6 @@ func applyConfigCommand(
 	}
 	if invocation.ConfigForce && subcommand != CommandConfigInit {
 		return usageError("--force is only valid with %q", "lgc config init")
-	}
-	return nil
-}
-
-func validateProblemID(problemID string) error {
-	if problemID == "" {
-		return usageError("problem ID must not be empty")
-	}
-	if strings.TrimSpace(problemID) != problemID {
-		return usageError("problem ID must not contain surrounding whitespace")
-	}
-	for _, character := range problemID {
-		switch {
-		case character >= 'A' && character <= 'Z':
-		case character >= 'a' && character <= 'z':
-		case character >= '0' && character <= '9':
-		case character == '_', character == '-', character == '.':
-		default:
-			return usageError("problem ID %q contains an invalid character", problemID)
-		}
 	}
 	return nil
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
-	captchamultimodal "github.com/haomingbai/lgc/plugin/captcha/multimodal"
 )
 
 func TestPluginSelectionValidation(t *testing.T) {
@@ -82,13 +81,14 @@ func TestConfigInitAndPathDoNotReadExistingFile(t *testing.T) {
 }
 
 func TestEncodeDefaultFile(t *testing.T) {
-	encoded, err := Encode(DefaultFile())
+	reader := NewReader(newFakeCatalog())
+	encoded, err := Encode(reader.DefaultFile())
 	if err != nil {
 		t.Fatalf("Encode returned error: %v", err)
 	}
 	text := string(encoded)
 	for _, fragment := range []string{
-		captchamultimodal.ProviderID,
+		DefaultCaptchaProviderID,
 		`"session_store"`,
 		`"profile": "default"`,
 	} {
@@ -116,17 +116,17 @@ func TestEffectiveFileRedactsAPIKey(t *testing.T) {
 		PollInterval:   time.Second,
 		CaptchaRetries: 2,
 		PluginConfig: map[string]port.ProviderConfig{
-			captchamultimodal.ProviderID: {
+			DefaultCaptchaProviderID: {
 				"api_key": json.RawMessage(`"secret-value"`),
 				"model":   json.RawMessage(`"model-name"`),
 			},
 		},
 	}
 	file := EffectiveFile(configurationValue)
-	if _, present := file.PluginConfig[captchamultimodal.ProviderID]["api_key"]; present {
+	if _, present := file.PluginConfig[DefaultCaptchaProviderID]["api_key"]; present {
 		t.Fatal("EffectiveFile exposed a resolved api_key")
 	}
-	if file.PluginConfig[captchamultimodal.ProviderID]["model"] == nil {
+	if file.PluginConfig[DefaultCaptchaProviderID]["model"] == nil {
 		t.Fatal("EffectiveFile dropped a non-secret field")
 	}
 }

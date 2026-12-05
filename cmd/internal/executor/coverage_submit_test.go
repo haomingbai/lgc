@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,16 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
-	"github.com/haomingbai/lgc/cmd/internal/configuration"
 	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/config"
+	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/judge"
+	"github.com/haomingbai/lgc/lib/port"
 	"github.com/haomingbai/lgc/lib/session"
 	"github.com/haomingbai/lgc/lib/submission"
 )
 
-// covExecutorSubmitServer serves the verified submission and record endpoints.
 type covExecutorSubmitServer struct {
 	server      *httptest.Server
 	recordCalls atomic.Int64
@@ -72,22 +72,37 @@ func (f *covExecutorSubmitServer) body() []byte {
 	return append([]byte(nil), f.lastBody...)
 }
 
+type covExecutorCatalogLoader struct {
+	snapshot config.RuntimeSnapshot
+	err      error
+}
+
+func (l covExecutorCatalogLoader) Refresh(
+	context.Context,
+	port.AuthorizedRequester,
+) (config.RuntimeSnapshot, error) {
+	return l.snapshot, l.err
+}
+
 func covExecutorSubmitResources(
-	session *session.LuoguSession,
+	sess *session.LuoguSession,
 	store *covExecutorStore,
 	catalog *config.Catalog,
 	observer *judge.JudgeObserver,
-	invocation arguments.Invocation,
+	plan resources.SubmitPlan,
 ) *resources.ExecutionResources {
+	plan.Session = sess
+	plan.SessionStore = store
+	plan.SubmissionBuilder = submission.NewSubmissionBuilder(catalog)
+	plan.SubmissionExecutor = covExecutorSubmissionExecutor()
+	plan.JudgeObserver = observer
+	if plan.SourceText == "" {
+		plan.SourceText = "  int main() {}  "
+	}
 	return &resources.ExecutionResources{
-		Invocation:         invocation,
-		Configuration:      configuration.Configuration{Profile: "default"},
-		LuoguSession:       session,
-		SessionStore:       store,
-		SubmissionBuilder:  submission.NewSubmissionBuilder(catalog),
-		SubmissionExecutor: covExecutorSubmissionExecutor(),
-		JudgeObserver:      observer,
-		SourceText:         "  int main() {}  ",
+		Command: resources.CommandSubmit,
+		Profile: "default",
+		Submit:  &plan,
 	}
 }
 
@@ -112,13 +127,11 @@ func TestCoverageSubmitWaitsForTerminalRecord(t *testing.T) {
 		store,
 		catalog,
 		observer,
-		arguments.Invocation{
-			Command:     arguments.CommandSubmit,
-			OutputMode:  arguments.OutputText,
-			ProblemID:   "P1001",
-			Language:    "C++20",
-			LanguageSet: true,
-			RequestO2:   true,
+		resources.SubmitPlan{
+			ProblemID: "P1001",
+			Language:  "C++20",
+			RequestO2: true,
+			Wait:      true,
 		},
 	)
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
@@ -177,6 +190,49 @@ func TestCoverageSubmitWaitsForTerminalRecord(t *testing.T) {
 	}
 }
 
+func TestCoverageSubmitRefreshesCatalogAndBuildsCollaborators(t *testing.T) {
+	fixture := covExecutorNewSubmitServer(t, 12)
+	restored := covExecutorAuthenticatedSession(t, fixture.server.URL)
+	catalog, err := config.NewCatalog(config.DefaultSnapshot())
+	if err != nil {
+		t.Fatalf("new catalog: %v", err)
+	}
+	snapshot := config.DefaultSnapshot()
+	snapshot.Languages = map[domain.LanguageID]domain.Language{
+		2: {ID: 2, Type: "cpp20", Name: "C++20", CanO2: true},
+	}
+	snapshot.Routes = map[string]string{
+		"api.problem.submit": "/fe/api/problem/submit/{pid}",
+	}
+	store := &covExecutorStore{}
+	bundle := &resources.ExecutionResources{
+		Command: resources.CommandSubmit,
+		Profile: "default",
+		Submit: &resources.SubmitPlan{
+			ProblemID:      "P1001",
+			Language:       "C++20",
+			SourceText:     "int main() {}",
+			RequestO2:      true,
+			Wait:           true,
+			CaptchaRetries: 0,
+			PollInterval:   time.Millisecond,
+			JudgeTimeout:   100 * time.Millisecond,
+			Session:        restored,
+			SessionStore:   store,
+			Catalog:        catalog,
+			CatalogLoader:  covExecutorCatalogLoader{snapshot: snapshot},
+		},
+	}
+	result, exitCode, _, stderr := executeBundle(t, bundle)
+	if exitCode != ExitSuccess {
+		t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
+	}
+	data, ok := result.Data.(submitData)
+	if !ok || data.RID != "12345" || !data.Terminal {
+		t.Fatalf("submit data = %+v", result.Data)
+	}
+}
+
 func TestCoverageSubmitJudgeTimeoutKeepsRID(t *testing.T) {
 	fixture := covExecutorNewSubmitServer(t, 1)
 	catalog := covExecutorCatalog(t)
@@ -198,12 +254,10 @@ func TestCoverageSubmitJudgeTimeoutKeepsRID(t *testing.T) {
 		store,
 		catalog,
 		observer,
-		arguments.Invocation{
-			Command:     arguments.CommandSubmit,
-			OutputMode:  arguments.OutputText,
-			ProblemID:   "P1001",
-			Language:    "C++20",
-			LanguageSet: true,
+		resources.SubmitPlan{
+			ProblemID: "P1001",
+			Language:  "C++20",
+			Wait:      true,
 		},
 	)
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
@@ -248,14 +302,10 @@ func TestCoverageSubmitWaitDisabledReportsPending(t *testing.T) {
 		store,
 		catalog,
 		observer,
-		arguments.Invocation{
-			Command:     arguments.CommandSubmit,
-			OutputMode:  arguments.OutputText,
-			ProblemID:   "P1001",
-			Language:    "C++20",
-			LanguageSet: true,
-			Wait:        false,
-			WaitSet:     true,
+		resources.SubmitPlan{
+			ProblemID: "P1001",
+			Language:  "C++20",
+			Wait:      false,
 		},
 	)
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
@@ -287,12 +337,10 @@ func TestCoverageSubmitWithoutObserverDoesNotWait(t *testing.T) {
 		store,
 		catalog,
 		nil,
-		arguments.Invocation{
-			Command:     arguments.CommandSubmit,
-			OutputMode:  arguments.OutputText,
-			ProblemID:   "P1001",
-			Language:    "C++20",
-			LanguageSet: true,
+		resources.SubmitPlan{
+			ProblemID: "P1001",
+			Language:  "C++20",
+			Wait:      true,
 		},
 	)
 	result, exitCode, _, stderr := executeBundle(t, bundle)
@@ -318,14 +366,10 @@ func TestCoverageSubmitSaveWarningKeepsSuccess(t *testing.T) {
 		store,
 		catalog,
 		nil,
-		arguments.Invocation{
-			Command:     arguments.CommandSubmit,
-			OutputMode:  arguments.OutputText,
-			ProblemID:   "P1001",
-			Language:    "C++20",
-			LanguageSet: true,
-			Wait:        false,
-			WaitSet:     true,
+		resources.SubmitPlan{
+			ProblemID: "P1001",
+			Language:  "C++20",
+			Wait:      false,
 		},
 	)
 	_, exitCode, _, stderr := executeBundle(t, bundle)
@@ -334,34 +378,5 @@ func TestCoverageSubmitSaveWarningKeepsSuccess(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "warning: could not save the session snapshot") {
 		t.Fatalf("stderr = %q", stderr)
-	}
-}
-
-func TestCoverageSubmitUsesConfiguredDefaultLanguage(t *testing.T) {
-	fixture := covExecutorNewSubmitServer(t, 12)
-	catalog := covExecutorCatalog(t)
-	restored := covExecutorAuthenticatedSession(t, fixture.server.URL)
-	store := &covExecutorStore{}
-	bundle := covExecutorSubmitResources(
-		restored,
-		store,
-		catalog,
-		nil,
-		arguments.Invocation{
-			Command:    arguments.CommandSubmit,
-			OutputMode: arguments.OutputText,
-			ProblemID:  "P1001",
-			Wait:       false,
-			WaitSet:    true,
-		},
-	)
-	bundle.Configuration.DefaultLanguage = "C++20"
-	result, exitCode, _, stderr := executeBundle(t, bundle)
-	if exitCode != ExitSuccess {
-		t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
-	}
-	data, ok := result.Data.(submitData)
-	if !ok || data.LanguageID != 2 {
-		t.Fatalf("submit data = %+v", result.Data)
 	}
 }

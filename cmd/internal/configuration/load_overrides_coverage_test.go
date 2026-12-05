@@ -11,12 +11,10 @@ import (
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
-	captchacommand "github.com/haomingbai/lgc/plugin/captcha/command"
-	captchamultimodal "github.com/haomingbai/lgc/plugin/captcha/multimodal"
 )
 
 func TestCoverageResolvePathError(t *testing.T) {
-	_, err := NewReader().Read(context.Background(), arguments.Invocation{
+	_, err := NewReader(newFakeCatalog()).Read(context.Background(), arguments.Invocation{
 		Command:       arguments.CommandLogin,
 		ConfigPath:    "   ",
 		ConfigPathSet: true,
@@ -27,7 +25,8 @@ func TestCoverageResolvePathError(t *testing.T) {
 }
 
 func TestCoverageLoadFileErrors(t *testing.T) {
-	if _, _, err := loadFile(t.TempDir(), false); !errors.Is(err, domain.ErrUsage) {
+	catalog := newFakeCatalog()
+	if _, _, err := loadFile(t.TempDir(), false, catalog); !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("directory read error = %v", err)
 	}
 	for name, content := range map[string]string{
@@ -35,26 +34,26 @@ func TestCoverageLoadFileErrors(t *testing.T) {
 		"trailing":  `{"profile":"default"} {}`,
 	} {
 		path := writeConfigurationFile(t, content)
-		if _, _, err := loadFile(path, true); !errors.Is(err, domain.ErrUsage) {
+		if _, _, err := loadFile(path, true, catalog); !errors.Is(err, domain.ErrUsage) {
 			t.Fatalf("%s error = %v", name, err)
 		}
 	}
 
 	path := writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.multimodal":null}}`)
-	file, found, err := loadFile(path, true)
+	file, found, err := loadFile(path, true, catalog)
 	if err != nil || !found {
 		t.Fatalf("null provider: %v, %v", found, err)
 	}
-	if file.PluginConfig[captchamultimodal.ProviderID] != nil {
+	if file.PluginConfig[DefaultCaptchaProviderID] != nil {
 		t.Fatal("null provider config was not preserved as nil")
 	}
 
 	path = writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.multimodal":{"model":"custom"}}}`)
-	file, _, err = loadFile(path, true)
+	file, _, err = loadFile(path, true, catalog)
 	if err != nil {
 		t.Fatalf("partial provider: %v", err)
 	}
-	providerConfig := file.PluginConfig[captchamultimodal.ProviderID]
+	providerConfig := file.PluginConfig[DefaultCaptchaProviderID]
 	if string(providerConfig["model"]) != `"custom"` {
 		t.Fatalf("model = %s", providerConfig["model"])
 	}
@@ -64,30 +63,42 @@ func TestCoverageLoadFileErrors(t *testing.T) {
 }
 
 func TestCoverageMergeDefaultProviderConfigs(t *testing.T) {
+	catalog := newFakeCatalog()
 	directory := &File{PluginConfig: nil}
 	mergeDefaultProviderConfigs(
 		[]byte(`{"plugin_config":{"lgc.captcha.multimodal":{"model":"m"}}}`),
 		directory,
+		catalog,
 	)
 	if directory.PluginConfig == nil {
 		t.Fatal("nil plugin config map was not initialized")
 	}
+	nullTarget := &File{PluginConfig: nil}
+	mergeDefaultProviderConfigs(
+		[]byte(`{"plugin_config":{"lgc.captcha.multimodal":null}}`),
+		nullTarget,
+		catalog,
+	)
+	if nullTarget.PluginConfig == nil {
+		t.Fatal("nil plugin config map was not initialized for null entry")
+	}
 	// Malformed top-level data is ignored because loadFile already parsed it.
-	mergeDefaultProviderConfigs([]byte(`{`), &File{})
+	mergeDefaultProviderConfigs([]byte(`{`), &File{}, catalog)
 	// A provider value that is valid JSON but not an object keeps its defaults.
-	kept := DefaultFile()
+	kept := DefaultFile(catalog)
 	mergeDefaultProviderConfigs(
 		[]byte(`{"plugin_config":{"lgc.captcha.multimodal":42}}`),
 		&kept,
+		catalog,
 	)
-	if _, present := kept.PluginConfig[captchamultimodal.ProviderID]["endpoint"]; !present {
+	if _, present := kept.PluginConfig[DefaultCaptchaProviderID]["endpoint"]; !present {
 		t.Fatal("non-object provider discarded the defaults")
 	}
 }
 
 func TestCoverageApplyOverridesAllFields(t *testing.T) {
-	file := DefaultFile()
-	file.PluginConfig[captchamultimodal.ProviderID]["api_key"] = json.RawMessage(`"literal"`)
+	file := DefaultFile(newFakeCatalog())
+	file.PluginConfig[DefaultCaptchaProviderID]["api_key"] = json.RawMessage(`"literal"`)
 	invocation := arguments.Invocation{
 		ProfileSet:          true,
 		Profile:             "profile",
@@ -104,7 +115,7 @@ func TestCoverageApplyOverridesAllFields(t *testing.T) {
 		CaptchaRetriesSet:   true,
 		CaptchaRetries:      4,
 		CaptchaProviderSet:  true,
-		CaptchaProvider:     captchamultimodal.ProviderID,
+		CaptchaProvider:     DefaultCaptchaProviderID,
 		CaptchaEndpointSet:  true,
 		CaptchaEndpoint:     "https://example.test/chat",
 		CaptchaModelSet:     true,
@@ -123,7 +134,7 @@ func TestCoverageApplyOverridesAllFields(t *testing.T) {
 		file.PollInterval != "3s" {
 		t.Fatalf("file = %+v", file)
 	}
-	providerConfig := file.PluginConfig[captchamultimodal.ProviderID]
+	providerConfig := file.PluginConfig[DefaultCaptchaProviderID]
 	if _, present := providerConfig["api_key"]; present {
 		t.Fatal("--captcha-api-key-env did not delete the literal key")
 	}
@@ -142,7 +153,7 @@ func TestCoverageApplyOverridesAllFields(t *testing.T) {
 }
 
 func TestCoverageApplyOverridesThinkingDisabled(t *testing.T) {
-	file := DefaultFile()
+	file := DefaultFile(newFakeCatalog())
 	invocation := arguments.Invocation{
 		CaptchaThinkingSet: true,
 		CaptchaThinking:    false,
@@ -150,7 +161,7 @@ func TestCoverageApplyOverridesThinkingDisabled(t *testing.T) {
 	if err := applyOverrides(&file, invocation); err != nil {
 		t.Fatalf("applyOverrides: %v", err)
 	}
-	providerConfig := file.PluginConfig[captchamultimodal.ProviderID]
+	providerConfig := file.PluginConfig[DefaultCaptchaProviderID]
 	var disableThinking bool
 	if err := json.Unmarshal(providerConfig["disable_thinking"], &disableThinking); err != nil || !disableThinking {
 		t.Fatalf("disable_thinking = %v, %v", disableThinking, err)
@@ -162,9 +173,10 @@ func TestCoverageApplyOverridesThinkingDisabled(t *testing.T) {
 }
 
 func TestCoverageApplyOverridesCommandProvider(t *testing.T) {
-	file := DefaultFile()
-	file.Plugins.Captcha = captchacommand.ProviderID
-	file.PluginConfig[captchacommand.ProviderID] = nil
+	catalog := newFakeCatalog()
+	file := DefaultFile(catalog)
+	file.Plugins.Captcha = CommandCaptchaProviderID
+	file.PluginConfig[CommandCaptchaProviderID] = nil
 	err := applyOverrides(&file, arguments.Invocation{
 		CaptchaCommandSet: true,
 		CaptchaCommand:    "/bin/true",
@@ -174,12 +186,12 @@ func TestCoverageApplyOverridesCommandProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applyOverrides: %v", err)
 	}
-	providerConfig := file.PluginConfig[captchacommand.ProviderID]
+	providerConfig := file.PluginConfig[CommandCaptchaProviderID]
 	if string(providerConfig["executable"]) != `"/bin/true"` {
 		t.Fatalf("executable = %s", providerConfig["executable"])
 	}
 
-	file = DefaultFile()
+	file = DefaultFile(catalog)
 	file.PluginConfig = nil
 	if err := applyOverrides(&file, arguments.Invocation{
 		CaptchaEndpointSet: true,
@@ -194,8 +206,8 @@ func TestCoverageApplyOverridesCommandProvider(t *testing.T) {
 
 func TestCoverageSetFieldErrors(t *testing.T) {
 	providerConfig := port.ProviderConfig{}
-	if err := setStringField(providerConfig, "key", "value"); err != nil {
-		t.Fatalf("setStringField: %v", err)
+	if err := setJSONField(providerConfig, "key", "value"); err != nil {
+		t.Fatalf("setJSONField: %v", err)
 	}
 	if string(providerConfig["key"]) != `"value"` {
 		t.Fatalf("field = %s", providerConfig["key"])
@@ -206,19 +218,20 @@ func TestCoverageSetFieldErrors(t *testing.T) {
 }
 
 func TestCoverageFinalizeErrorsAndSessionDir(t *testing.T) {
-	file := DefaultFile()
+	catalog := newFakeCatalog()
+	file := DefaultFile(catalog)
 	file.JudgeTimeout = "bad"
-	if _, err := finalize(file, "", nil); err == nil {
+	if _, err := finalize(file, "", nil, catalog); err == nil {
 		t.Fatal("invalid judge timeout was accepted")
 	}
-	file = DefaultFile()
+	file = DefaultFile(catalog)
 	file.PollInterval = "0s"
-	if _, err := finalize(file, "", nil); err == nil {
+	if _, err := finalize(file, "", nil, catalog); err == nil {
 		t.Fatal("zero poll interval was accepted")
 	}
-	file = DefaultFile()
+	file = DefaultFile(catalog)
 	file.SessionDir = "custom-directory"
-	configurationValue, err := finalize(file, "path", nil)
+	configurationValue, err := finalize(file, "path", nil, catalog)
 	if err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
@@ -240,7 +253,7 @@ func TestCoverageDefaultDirectoryErrors(t *testing.T) {
 	if _, err := defaultSessionDir(); !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("defaultSessionDir error = %v", err)
 	}
-	if _, err := NewReader().Read(context.Background(), arguments.Invocation{
+	if _, err := NewReader(newFakeCatalog()).Read(context.Background(), arguments.Invocation{
 		Command: arguments.CommandLogin, ConfigPathSet: true,
 		ConfigPath: filepath.Join(t.TempDir(), "missing.json"),
 	}); !errors.Is(err, domain.ErrUsage) {
@@ -275,7 +288,7 @@ func TestCoverageEncodeMarshalError(t *testing.T) {
 	}
 }
 
-func TestCoverageReadWithExplicitSessionDir(t *testing.T) {
+func TestCoverageReadWithExplicitSessionDirAndNilCatalog(t *testing.T) {
 	environment := isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{"session_dir":"`+environment.stateDirectory+`/custom"}`)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
@@ -289,8 +302,10 @@ func TestCoverageReadWithExplicitSessionDir(t *testing.T) {
 	if configurationValue.SessionDir != environment.stateDirectory+"/custom" {
 		t.Fatalf("session dir = %q", configurationValue.SessionDir)
 	}
-	// A missing default file is not an error.
-	if _, err := readConfiguration(t, arguments.Invocation{Command: arguments.CommandLogin}); err != nil {
-		t.Fatalf("default read: %v", err)
+	// A missing default file is not an error, and a nil catalog works cleanly.
+	if _, err := NewReader(nil).Read(context.Background(), arguments.Invocation{
+		Command: arguments.CommandLogin,
+	}); err != nil {
+		t.Fatalf("nil catalog read: %v", err)
 	}
 }

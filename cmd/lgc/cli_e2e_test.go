@@ -319,3 +319,59 @@ func TestCLICaptchaRetryConfigWiring(t *testing.T) {
 		t.Fatalf("submit posts = %d, want 3", got)
 	}
 }
+
+func TestCLICaptchaRetriesZeroOnLoginAndSubmit(t *testing.T) {
+	fake := newFakeLuogu(t)
+	configDirectory := t.TempDir()
+	stateDirectory := t.TempDir()
+	homeDirectory := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configDirectory)
+	t.Setenv("XDG_STATE_HOME", stateDirectory)
+	t.Setenv("HOME", homeDirectory)
+	t.Setenv("LGC_TEST_API_KEY", "test-key")
+	t.Setenv("LGC_PASSWORD", "secret")
+
+	configPath := filepath.Join(configDirectory, "lgc", "config.json")
+	writeTestConfig(t, fake.server.URL, configPath, "tester", "C++20", "5s")
+
+	// With --captcha-retries 0, login must attempt only once and fail on CAPTCHA rejection.
+	fake.setLoginCaptchaRejects(1)
+	fake.resetCounters()
+	code, stdout, _ := runCLI(
+		t, nil,
+		"login", "--config", configPath, "--captcha-retries", "0", "--json",
+	)
+	if code != 3 {
+		t.Fatalf("login --captcha-retries 0 exit = %d, want 3; stdout = %s", code, stdout)
+	}
+	if got := fake.loginPostsCount(); got != 1 {
+		t.Fatalf("login posts = %d, want 1", got)
+	}
+	if got := fake.loginCaptchaFetchesCount(); got != 1 {
+		t.Fatalf("login captcha fetches = %d, want 1", got)
+	}
+
+	// Succeed login with normal retries so we have a saved session for submit.
+	fake.setLoginCaptchaRejects(0)
+	if code, _, stderr := runCLI(t, nil, "login", "--config", configPath, "--json"); code != 0 {
+		t.Fatalf("login exit = %d, stderr = %s", code, stderr)
+	}
+
+	// With --captcha-retries 0, submit must not fetch a CAPTCHA challenge when
+	// the initial POST receives InvalidCaptchaException.
+	fake.resetCounters()
+	code, stdout, _ = runCLI(
+		t, nil,
+		"submit", "P1001", "--config", configPath,
+		"--code", "int main() {}", "--captcha-retries", "0", "--json",
+	)
+	if code != 4 {
+		t.Fatalf("submit --captcha-retries 0 exit = %d, want 4; stdout = %s", code, stdout)
+	}
+	if got := fake.submitPostsCount(); got != 1 {
+		t.Fatalf("submit posts = %d, want 1", got)
+	}
+	if got := fake.challengeFetches(); got != 0 {
+		t.Fatalf("submit challenge fetches = %d, want 0", got)
+	}
+}

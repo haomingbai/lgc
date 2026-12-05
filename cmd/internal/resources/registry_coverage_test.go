@@ -13,7 +13,6 @@ import (
 	"github.com/haomingbai/lgc/lib/port"
 )
 
-// cmdCovCloser counts Close calls and can report one stable error.
 type cmdCovCloser struct {
 	err    error
 	closed int
@@ -36,10 +35,7 @@ type cmdCovStore struct {
 	closeErr  error
 }
 
-func (s *cmdCovStore) Load(
-	_ context.Context,
-	_ string,
-) ([]byte, bool, error) {
+func (s *cmdCovStore) Load(_ context.Context, _ string) ([]byte, bool, error) {
 	s.loads++
 	return s.envelope, s.found, s.loadErr
 }
@@ -65,10 +61,7 @@ type cmdCovSolver struct {
 	closes   int
 }
 
-func (s *cmdCovSolver) Solve(
-	_ context.Context,
-	_ domain.CaptchaChallenge,
-) (string, error) {
+func (s *cmdCovSolver) Solve(_ context.Context, _ domain.CaptchaChallenge) (string, error) {
 	return "answer", s.solveErr
 }
 
@@ -81,10 +74,7 @@ type cmdCovLoader struct {
 	loadErr error
 }
 
-func (l cmdCovLoader) Load(
-	_ context.Context,
-	problemID string,
-) (domain.Problem, error) {
+func (l cmdCovLoader) Load(_ context.Context, problemID string) (domain.Problem, error) {
 	if l.loadErr != nil {
 		return domain.Problem{}, l.loadErr
 	}
@@ -123,6 +113,18 @@ func (s *cmdCovUpdateSource) Close() error {
 	return s.closeErr
 }
 
+type cmdCovFailingProvider struct {
+	err error
+}
+
+func (p cmdCovFailingProvider) Descriptor() port.Descriptor {
+	return cmdCovDescriptor("test.fail", port.ProviderCaptcha)
+}
+
+func (p cmdCovFailingProvider) Register(context.Context, port.Registrar) error {
+	return p.err
+}
+
 func cmdCovDescriptor(id string, kind port.ProviderKind) port.Descriptor {
 	return port.Descriptor{
 		ID:         id,
@@ -132,17 +134,11 @@ func cmdCovDescriptor(id string, kind port.ProviderKind) port.Descriptor {
 	}
 }
 
-func cmdCovCaptchaFactory(
-	context.Context,
-	port.ProviderConfig,
-) (port.CaptchaSolver, error) {
+func cmdCovCaptchaFactory(context.Context, port.ProviderConfig) (port.CaptchaSolver, error) {
 	return &cmdCovSolver{}, nil
 }
 
-func cmdCovStoreFactory(
-	context.Context,
-	port.ProviderConfig,
-) (port.SessionStore, error) {
+func cmdCovStoreFactory(context.Context, port.ProviderConfig) (port.SessionStore, error) {
 	return &cmdCovStore{}, nil
 }
 
@@ -160,6 +156,41 @@ func cmdCovUpdateFactory(
 	port.ProviderConfig,
 ) (port.RecordUpdateSource, error) {
 	return &cmdCovUpdateSource{}, nil
+}
+
+func TestCoverageRegistryProviderCatalogMethods(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.RegisterProvider(context.Background(), nil); !errors.Is(err, domain.ErrPlugin) {
+		t.Fatalf("nil provider error = %v, want ErrPlugin", err)
+	}
+	if err := registry.RegisterProvider(
+		context.Background(),
+		cmdCovFailingProvider{err: errors.New("register failed")},
+	); err == nil {
+		t.Fatal("failing provider succeeded")
+	}
+
+	if err := registry.RegisterRecordUpdateSource(
+		cmdCovDescriptor("test.update", port.ProviderRecordUpdate),
+		cmdCovUpdateFactory,
+	); err != nil {
+		t.Fatalf("register update: %v", err)
+	}
+	if !registry.HasProvider(port.ProviderRecordUpdate, "test.update") {
+		t.Fatal("HasProvider missed record update")
+	}
+	if !registry.KnownProvider("test.update") {
+		t.Fatal("KnownProvider missed record update")
+	}
+	if registry.HasProvider(port.ProviderKind("bogus"), "test.update") {
+		t.Fatal("HasProvider accepted unknown kind")
+	}
+	if registry.KnownProvider("unknown") {
+		t.Fatal("KnownProvider accepted unknown provider")
+	}
+	if err := registry.ValidateConfig("test.update", nil); err != nil {
+		t.Fatalf("ValidateConfig without validator returned error: %v", err)
+	}
 }
 
 func TestCoverageRegistrySessionStoreRegistration(t *testing.T) {
@@ -314,7 +345,9 @@ func TestCoverageExecutionResourcesClose(t *testing.T) {
 		t.Fatalf("nil bundle close = %v", err)
 	}
 
-	bundle := &ExecutionResources{SourceText: "secret source"}
+	bundle := &ExecutionResources{
+		Submit: &SubmitPlan{SourceText: "secret source"},
+	}
 	bundle.track(struct{}{})
 	bundle.track(nil)
 
@@ -330,8 +363,8 @@ func TestCoverageExecutionResourcesClose(t *testing.T) {
 	if first.closed != 1 || second.closed != 1 {
 		t.Fatalf("close counts = %d, %d, want 1, 1", first.closed, second.closed)
 	}
-	if bundle.SourceText != "" {
-		t.Fatalf("source text was not cleared: %q", bundle.SourceText)
+	if bundle.Submit.SourceText != "" {
+		t.Fatalf("source text was not cleared: %q", bundle.Submit.SourceText)
 	}
 	if err := bundle.Close(); err != nil {
 		t.Fatalf("second close = %v", err)
@@ -438,11 +471,8 @@ func TestCoverageGenerateLogout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("logout generation failed: %v", err)
 	}
-	if bundle.SessionStore != store {
-		t.Fatalf("logout store = %v, want the registered fake", bundle.SessionStore)
-	}
-	if bundle.LuoguSession != nil {
-		t.Fatal("logout unexpectedly created a session")
+	if bundle.Logout == nil || bundle.Logout.SessionStore != store {
+		t.Fatalf("logout plan = %+v, want registered fake store", bundle.Logout)
 	}
 	if err := bundle.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)

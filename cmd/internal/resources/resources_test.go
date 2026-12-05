@@ -135,17 +135,40 @@ func TestBundledRegistry(t *testing.T) {
 		if _, ok := registry.captchaFactory(providerID); !ok {
 			t.Fatalf("CAPTCHA provider %q is not registered", providerID)
 		}
+		if !registry.HasProvider(port.ProviderCaptcha, providerID) || !registry.KnownProvider(providerID) {
+			t.Fatalf("catalog missing CAPTCHA provider %q", providerID)
+		}
 	}
 	if _, ok := registry.sessionStoreFactory(sessionfile.ProviderID); !ok {
 		t.Fatal("file session store is not registered")
 	}
+	if !registry.HasProvider(port.ProviderSessionStore, sessionfile.ProviderID) {
+		t.Fatal("catalog missing file session store")
+	}
 	if _, ok := registry.problemLoaderFactory(problemhttp.ProviderID); !ok {
 		t.Fatal("HTTP problem loader is not registered")
+	}
+	if !registry.HasProvider(port.ProviderProblemLoader, problemhttp.ProviderID) {
+		t.Fatal("catalog missing HTTP problem loader")
+	}
+	defaults := registry.DefaultConfigs()
+	if _, ok := defaults[captchamultimodal.ProviderID]; !ok {
+		t.Fatal("DefaultConfigs missing multimodal defaults")
+	}
+	if _, ok := defaults[captchacommand.ProviderID]; ok {
+		t.Fatal("DefaultConfigs should omit empty command defaults")
+	}
+	if err := registry.ValidateConfig(captchamultimodal.ProviderID, defaults[captchamultimodal.ProviderID]); err != nil {
+		t.Fatalf("ValidateConfig multimodal default failed: %v", err)
+	}
+	if err := registry.ValidateConfig(captchamultimodal.ProviderID, nil); err == nil {
+		t.Fatal("ValidateConfig multimodal nil unexpectedly succeeded")
 	}
 }
 
 func TestGenerateStaticCommands(t *testing.T) {
 	generator := NewGenerator(NewBundledRegistry2(t))
+	configPath := filepath.Join(t.TempDir(), "config.json")
 	for _, command := range []arguments.Command{
 		arguments.CommandHelp,
 		arguments.CommandVersion,
@@ -156,13 +179,13 @@ func TestGenerateStaticCommands(t *testing.T) {
 		bundle, err := generator.Generate(
 			context.Background(),
 			arguments.Invocation{Command: command},
-			configuration.Configuration{},
+			configuration.Configuration{Path: configPath},
 		)
 		if err != nil {
 			t.Fatalf("%s generation failed: %v", command, err)
 		}
-		if bundle.LuoguSession != nil {
-			t.Fatalf("%s unexpectedly created a session", command)
+		if bundle.Login != nil || bundle.Submit != nil || bundle.Problem != nil {
+			t.Fatalf("%s unexpectedly populated live command plans", command)
 		}
 		if err := bundle.Close(); err != nil {
 			t.Fatalf("%s close failed: %v", command, err)
@@ -237,11 +260,16 @@ func TestGenerateLoginCreatesSession(t *testing.T) {
 
 	bundle, err := NewGenerator(registry).Generate(
 		context.Background(),
-		arguments.Invocation{Command: arguments.CommandLogin},
+		arguments.Invocation{
+			Command:    arguments.CommandLogin,
+			Account:    "cli-user",
+			AccountSet: true,
+		},
 		configuration.Configuration{
 			Profile:        "default",
 			BaseURL:        "https://example.test",
 			RequestTimeout: 5 * time.Second,
+			CaptchaRetries: 0,
 			SessionDir:     t.TempDir(),
 			Plugins: configuration.PluginSelection{
 				Captcha:      "test.captcha",
@@ -252,8 +280,11 @@ func TestGenerateLoginCreatesSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("login generation failed: %v", err)
 	}
-	if bundle.Captcha == nil || bundle.SessionStore == nil || bundle.LuoguSession == nil {
+	if bundle.Login == nil || bundle.Login.SessionStore == nil || bundle.Login.Session == nil {
 		t.Fatalf("login bundle is incomplete: %+v", bundle)
+	}
+	if bundle.Login.Account != "cli-user" {
+		t.Fatalf("login account = %q, want cli-user", bundle.Login.Account)
 	}
 	if err := bundle.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
@@ -295,6 +326,7 @@ func TestGenerateProblemAnonymous(t *testing.T) {
 			Command:      arguments.CommandProblem,
 			ProblemID:    "P1001",
 			ProblemIDSet: true,
+			RawProblem:   true,
 		},
 		configuration.Configuration{
 			Profile:    "default",
@@ -309,8 +341,11 @@ func TestGenerateProblemAnonymous(t *testing.T) {
 	if err != nil {
 		t.Fatalf("problem generation failed: %v", err)
 	}
-	if bundle.ProblemLoader == nil || bundle.LuoguSession == nil {
+	if bundle.Problem == nil || bundle.Problem.Loader == nil || bundle.Problem.ProblemID != "P1001" {
 		t.Fatalf("problem bundle is incomplete: %+v", bundle)
+	}
+	if !bundle.OutputJSON {
+		t.Fatal("problem --raw should set OutputJSON")
 	}
 	if err := bundle.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
@@ -394,6 +429,14 @@ func TestResolveCaptchaProviderConfig(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "LGC_TEST_CAPTCHA_KEY_MISSING") {
 		t.Fatalf("error does not name the missing variable: %v", err)
+	}
+
+	t.Setenv("LGC_TEST_CAPTCHA_BLANK", "   ")
+	blank := port.ProviderConfig{
+		"api_key_ref": json.RawMessage(`"env:LGC_TEST_CAPTCHA_BLANK"`),
+	}
+	if _, err := resolveCaptchaProviderConfig(blank); err == nil || !errors.Is(err, domain.ErrPlugin) {
+		t.Fatalf("blank variable error = %v, want ErrPlugin", err)
 	}
 
 	unsupported := port.ProviderConfig{

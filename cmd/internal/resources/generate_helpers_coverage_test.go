@@ -2,9 +2,6 @@ package resources
 
 import (
 	"context"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -12,15 +9,6 @@ import (
 	"github.com/haomingbai/lgc/cmd/internal/configuration"
 	"github.com/haomingbai/lgc/lib/port"
 	"github.com/haomingbai/lgc/lib/session"
-)
-
-const (
-	cmdCovFullRoutes = `{"route":{` +
-		`"api.problem.submit":"/fe/api/problem/submit/{pid}",` +
-		`"api.verify.captcha":"/api/verify/captcha",` +
-		`"record.show":"/record/{id}"}}`
-	cmdCovPartialRoutes = `{"route":{` +
-		`"api.problem.submit":"/fe/api/problem/submit/{pid}"}}`
 )
 
 func cmdCovSessionEnvelope(t *testing.T) []byte {
@@ -39,22 +27,6 @@ func cmdCovSessionEnvelope(t *testing.T) []byte {
 		t.Fatalf("encode snapshot: %v", err)
 	}
 	return envelope
-}
-
-func cmdCovRuntimeServer(t *testing.T, status int, body string) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(
-		func(writer http.ResponseWriter, request *http.Request) {
-			if request.URL.Path != "/_lfe/config/auth" {
-				http.NotFound(writer, request)
-				return
-			}
-			writer.WriteHeader(status)
-			_, _ = io.WriteString(writer, body)
-		},
-	))
-	t.Cleanup(server.Close)
-	return server
 }
 
 func cmdCovSubmitConfig(

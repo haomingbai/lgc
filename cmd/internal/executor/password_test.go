@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
+	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/domain"
 )
 
@@ -16,9 +16,8 @@ func newPasswordExecutor(stdin string) *Executor {
 }
 
 func TestReadPasswordFromStdin(t *testing.T) {
-	password, err := newPasswordExecutor("secret\n").readPassword(arguments.Invocation{
-		PasswordStdin:    true,
-		PasswordStdinSet: true,
+	password, err := newPasswordExecutor("secret\n").readPassword(&resources.LoginPlan{
+		PasswordStdin: true,
 	})
 	if err != nil {
 		t.Fatalf("readPassword: %v", err)
@@ -36,9 +35,8 @@ func TestReadPasswordRejectsInvalidStdin(t *testing.T) {
 	}
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := newPasswordExecutor(input).readPassword(arguments.Invocation{
-				PasswordStdin:    true,
-				PasswordStdinSet: true,
+			_, err := newPasswordExecutor(input).readPassword(&resources.LoginPlan{
+				PasswordStdin: true,
 			})
 			if err == nil || !errorsIsUsage(err) {
 				t.Fatalf("error = %v, want usage", err)
@@ -55,7 +53,7 @@ func TestReadPasswordExplicitEnvironment(t *testing.T) {
 	t.Setenv("LGC_PASSWORD", "default-password")
 	t.Setenv("LGC_TEST_PASSWORD", "explicit-password")
 
-	password, err := newPasswordExecutor("").readPassword(arguments.Invocation{
+	password, err := newPasswordExecutor("").readPassword(&resources.LoginPlan{
 		PasswordEnv:    "LGC_TEST_PASSWORD",
 		PasswordEnvSet: true,
 	})
@@ -72,7 +70,7 @@ func TestReadPasswordExplicitEnvironmentDoesNotFallBack(t *testing.T) {
 	t.Setenv("LGC_TEST_PASSWORD_MISSING", "")
 	_ = os.Unsetenv("LGC_TEST_PASSWORD_MISSING")
 
-	if _, err := newPasswordExecutor("").readPassword(arguments.Invocation{
+	if _, err := newPasswordExecutor("").readPassword(&resources.LoginPlan{
 		PasswordEnv:    "LGC_TEST_PASSWORD_MISSING",
 		PasswordEnvSet: true,
 	}); err == nil || !errorsIsUsage(err) {
@@ -80,7 +78,7 @@ func TestReadPasswordExplicitEnvironmentDoesNotFallBack(t *testing.T) {
 	}
 
 	t.Setenv("LGC_TEST_PASSWORD_EMPTY", "")
-	if _, err := newPasswordExecutor("").readPassword(arguments.Invocation{
+	if _, err := newPasswordExecutor("").readPassword(&resources.LoginPlan{
 		PasswordEnv:    "LGC_TEST_PASSWORD_EMPTY",
 		PasswordEnvSet: true,
 	}); err == nil || !errorsIsUsage(err) {
@@ -90,7 +88,7 @@ func TestReadPasswordExplicitEnvironmentDoesNotFallBack(t *testing.T) {
 
 func TestReadPasswordDefaultEnvironment(t *testing.T) {
 	t.Setenv("LGC_PASSWORD", "default-password")
-	password, err := newPasswordExecutor("").readPassword(arguments.Invocation{})
+	password, err := newPasswordExecutor("").readPassword(&resources.LoginPlan{})
 	if err != nil {
 		t.Fatalf("readPassword: %v", err)
 	}

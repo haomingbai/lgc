@@ -7,12 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
+	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"golang.org/x/sys/unix"
 )
 
-// covExecutorPTY opens a pseudo-terminal pair. It skips when the host does not
-// expose the Linux pty devices.
 func covExecutorPTY(t *testing.T) (master, slave *os.File) {
 	t.Helper()
 	masterFD, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY, 0)
@@ -49,7 +47,7 @@ func TestCoverageReadPasswordTerminal(t *testing.T) {
 	if _, err := master.Write([]byte("terminal-secret\n")); err != nil {
 		t.Fatalf("write password: %v", err)
 	}
-	password, err := executor.readPassword(arguments.Invocation{})
+	password, err := executor.readPassword(&resources.LoginPlan{})
 	if err != nil {
 		t.Fatalf("readPassword: %v", err)
 	}
@@ -68,7 +66,7 @@ func TestCoverageReadPasswordTerminalEmpty(t *testing.T) {
 	if _, err := master.Write([]byte("\n")); err != nil {
 		t.Fatalf("write newline: %v", err)
 	}
-	_, err := executor.readPassword(arguments.Invocation{})
+	_, err := executor.readPassword(&resources.LoginPlan{})
 	if !errorsIsUsage(err) {
 		t.Fatalf("error = %v, want usage", err)
 	}

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync"
+	"time"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/cmd/internal/configuration"
@@ -20,248 +20,101 @@ import (
 	"github.com/haomingbai/lgc/lib/submission"
 )
 
-// extensionAPIVersion is the only provider extension API version understood by
-// this build.
-const extensionAPIVersion = 1
+// Stable command identifiers shared between resource generation and execution.
+const (
+	CommandLogin      = "login"
+	CommandLogout     = "logout"
+	CommandSubmit     = "submit"
+	CommandProblem    = "problem"
+	CommandConfigInit = "config init"
+	CommandConfigShow = "config show"
+	CommandConfigPath = "config path"
+	CommandHelp       = "help"
+	CommandVersion    = "version"
+)
 
-type registeredCaptcha struct {
-	descriptor port.Descriptor
-	factory    port.CaptchaFactory
+// LoginPlan carries pre-resolved dependencies for "lgc login".
+type LoginPlan struct {
+	Account        string
+	PasswordEnv    string
+	PasswordEnvSet bool
+	PasswordStdin  bool
+	Session        *session.LuoguSession
+	SessionStore   port.SessionStore
 }
 
-type registeredSessionStore struct {
-	descriptor port.Descriptor
-	factory    port.SessionStoreFactory
+// LogoutPlan carries pre-resolved dependencies for "lgc logout".
+type LogoutPlan struct {
+	SessionStore port.SessionStore
 }
 
-type registeredRecordUpdate struct {
-	descriptor port.Descriptor
-	factory    port.RecordUpdateSourceFactory
+// SubmitPlan carries pre-resolved dependencies for "lgc submit".
+type SubmitPlan struct {
+	ProblemID          string
+	Language           string
+	SourceText         string
+	RequestO2          bool
+	Wait               bool
+	CaptchaRetries     int
+	PollInterval       time.Duration
+	JudgeTimeout       time.Duration
+	Session            *session.LuoguSession
+	SessionStore       port.SessionStore
+	Catalog            *config.Catalog
+	CatalogLoader      config.Loader
+	CaptchaSolver      port.CaptchaSolver
+	RecordUpdateSource port.RecordUpdateSource
+
+	// Optional pre-wired collaborators for tests; when nil, executor builds
+	// them after refreshing the runtime catalog.
+	SubmissionBuilder  *submission.SubmissionBuilder
+	SubmissionExecutor *submission.SubmissionExecutor
+	JudgeObserver      *judge.JudgeObserver
 }
 
-type registeredProblemLoader struct {
-	descriptor port.Descriptor
-	factory    port.ProblemLoaderFactory
+// ProblemPlan carries pre-resolved dependencies for "lgc problem".
+type ProblemPlan struct {
+	ProblemID string
+	Loader    port.ProblemLoader
 }
 
-// Registry is the immutable-after-startup, typed provider registry.
-type Registry struct {
-	mu             sync.RWMutex
-	captcha        map[string]registeredCaptcha
-	sessionStores  map[string]registeredSessionStore
-	recordUpdates  map[string]registeredRecordUpdate
-	problemLoaders map[string]registeredProblemLoader
+// ConfigInitPlan carries pre-resolved inputs for "lgc config init".
+type ConfigInitPlan struct {
+	Path    string
+	Force   bool
+	Content []byte
 }
 
-// NewRegistry creates an empty typed provider registry.
-func NewRegistry() *Registry {
-	return &Registry{
-		captcha:        make(map[string]registeredCaptcha),
-		sessionStores:  make(map[string]registeredSessionStore),
-		recordUpdates:  make(map[string]registeredRecordUpdate),
-		problemLoaders: make(map[string]registeredProblemLoader),
-	}
+// ConfigShowPlan carries pre-rendered effective config for "lgc config show".
+type ConfigShowPlan struct {
+	Content []byte
 }
 
-// RegisterCaptcha registers one CAPTCHA factory.
-func (r *Registry) RegisterCaptcha(
-	descriptor port.Descriptor,
-	factory port.CaptchaFactory,
-) error {
-	if err := checkDescriptor(descriptor, port.ProviderCaptcha); err != nil {
-		return err
-	}
-	if factory == nil {
-		return pluginError("register CAPTCHA provider", fmt.Errorf(
-			"provider %q has a nil factory",
-			descriptor.ID,
-		))
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.captcha[descriptor.ID]; exists {
-		return pluginError("register CAPTCHA provider", fmt.Errorf(
-			"provider %q is already registered",
-			descriptor.ID,
-		))
-	}
-	r.captcha[descriptor.ID] = registeredCaptcha{
-		descriptor: descriptor,
-		factory:    factory,
-	}
-	return nil
+// ConfigPathPlan carries the resolved config path for "lgc config path".
+type ConfigPathPlan struct {
+	Path string
 }
 
-// RegisterSessionStore registers one session-store factory.
-func (r *Registry) RegisterSessionStore(
-	descriptor port.Descriptor,
-	factory port.SessionStoreFactory,
-) error {
-	if err := checkDescriptor(descriptor, port.ProviderSessionStore); err != nil {
-		return err
-	}
-	if factory == nil {
-		return pluginError("register session store", fmt.Errorf(
-			"provider %q has a nil factory",
-			descriptor.ID,
-		))
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.sessionStores[descriptor.ID]; exists {
-		return pluginError("register session store", fmt.Errorf(
-			"provider %q is already registered",
-			descriptor.ID,
-		))
-	}
-	r.sessionStores[descriptor.ID] = registeredSessionStore{
-		descriptor: descriptor,
-		factory:    factory,
-	}
-	return nil
-}
-
-// RegisterRecordUpdateSource registers one update-source factory.
-func (r *Registry) RegisterRecordUpdateSource(
-	descriptor port.Descriptor,
-	factory port.RecordUpdateSourceFactory,
-) error {
-	if err := checkDescriptor(descriptor, port.ProviderRecordUpdate); err != nil {
-		return err
-	}
-	if factory == nil {
-		return pluginError("register record update source", fmt.Errorf(
-			"provider %q has a nil factory",
-			descriptor.ID,
-		))
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.recordUpdates[descriptor.ID]; exists {
-		return pluginError("register record update source", fmt.Errorf(
-			"provider %q is already registered",
-			descriptor.ID,
-		))
-	}
-	r.recordUpdates[descriptor.ID] = registeredRecordUpdate{
-		descriptor: descriptor,
-		factory:    factory,
-	}
-	return nil
-}
-
-// RegisterProblemLoader registers one problem-loader factory.
-func (r *Registry) RegisterProblemLoader(
-	descriptor port.Descriptor,
-	factory port.ProblemLoaderFactory,
-) error {
-	if err := checkDescriptor(descriptor, port.ProviderProblemLoader); err != nil {
-		return err
-	}
-	if factory == nil {
-		return pluginError("register problem loader", fmt.Errorf(
-			"provider %q has a nil factory",
-			descriptor.ID,
-		))
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.problemLoaders[descriptor.ID]; exists {
-		return pluginError("register problem loader", fmt.Errorf(
-			"provider %q is already registered",
-			descriptor.ID,
-		))
-	}
-	r.problemLoaders[descriptor.ID] = registeredProblemLoader{
-		descriptor: descriptor,
-		factory:    factory,
-	}
-	return nil
-}
-
-func checkDescriptor(descriptor port.Descriptor, kind port.ProviderKind) error {
-	if strings.TrimSpace(descriptor.ID) == "" {
-		return pluginError("register provider", errors.New("provider ID is empty"))
-	}
-	if descriptor.Kind != kind {
-		return pluginError("register provider", fmt.Errorf(
-			"provider %q declares kind %q, not %q",
-			descriptor.ID,
-			descriptor.Kind,
-			kind,
-		))
-	}
-	if descriptor.APIVersion != extensionAPIVersion {
-		return pluginError("register provider", fmt.Errorf(
-			"provider %q has incompatible extension API version %d",
-			descriptor.ID,
-			descriptor.APIVersion,
-		))
-	}
-	return nil
-}
-
-func (r *Registry) captchaFactory(providerID string) (port.CaptchaFactory, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	registered, ok := r.captcha[providerID]
-	if !ok {
-		return nil, false
-	}
-	return registered.factory, true
-}
-
-func (r *Registry) sessionStoreFactory(providerID string) (port.SessionStoreFactory, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	registered, ok := r.sessionStores[providerID]
-	if !ok {
-		return nil, false
-	}
-	return registered.factory, true
-}
-
-func (r *Registry) recordUpdateFactory(
-	providerID string,
-) (port.RecordUpdateSourceFactory, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	registered, ok := r.recordUpdates[providerID]
-	if !ok {
-		return nil, false
-	}
-	return registered.factory, true
-}
-
-func (r *Registry) problemLoaderFactory(
-	providerID string,
-) (port.ProblemLoaderFactory, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	registered, ok := r.problemLoaders[providerID]
-	if !ok {
-		return nil, false
-	}
-	return registered.factory, true
+// HelpPlan carries the resolved topic and rendered help text for "lgc help".
+type HelpPlan struct {
+	Topic string
+	Text  string
 }
 
 // ExecutionResources contains all dependencies owned by one command run.
 type ExecutionResources struct {
-	Invocation         arguments.Invocation
-	Configuration      configuration.Configuration
-	LuoguSession       *session.LuoguSession
-	Catalog            *config.Catalog
-	Captcha            port.CaptchaSolver
-	SessionStore       port.SessionStore
-	RecordUpdateSource port.RecordUpdateSource
-	ProblemLoader      port.ProblemLoader
-	SubmissionBuilder  *submission.SubmissionBuilder
-	SubmissionExecutor *submission.SubmissionExecutor
-	JudgeObserver      *judge.JudgeObserver
+	Command    string
+	OutputJSON bool
+	Profile    string
 
-	// SourceText is the fully read source input for submit. It is populated by
-	// the resource generator and never written to progress output.
-	SourceText string
+	Login      *LoginPlan
+	Logout     *LogoutPlan
+	Submit     *SubmitPlan
+	Problem    *ProblemPlan
+	ConfigInit *ConfigInitPlan
+	ConfigShow *ConfigShowPlan
+	ConfigPath *ConfigPathPlan
+	Help       *HelpPlan
 
 	mu      sync.Mutex
 	closed  bool
@@ -289,7 +142,9 @@ func (r *ExecutionResources) Close() error {
 	r.closed = true
 	closers := r.closers
 	r.closers = nil
-	r.SourceText = ""
+	if r.Submit != nil {
+		r.Submit.SourceText = ""
+	}
 	r.mu.Unlock()
 
 	var closeErrors []error
@@ -331,34 +186,13 @@ func (g *Generator) Generate(
 	configurationValue configuration.Configuration,
 ) (*ExecutionResources, error) {
 	bundle := &ExecutionResources{
-		Invocation:    invocation,
-		Configuration: configurationValue,
+		Command: string(invocation.Command),
+		OutputJSON: invocation.OutputMode == arguments.OutputJSON ||
+			(invocation.Command == arguments.CommandProblem && invocation.RawProblem),
+		Profile: configurationValue.Profile,
 	}
 
-	var err error
-	switch invocation.Command {
-	case arguments.CommandLogin:
-		err = g.generateLogin(ctx, bundle)
-	case arguments.CommandLogout:
-		err = g.generateLogout(ctx, bundle)
-	case arguments.CommandSubmit:
-		err = g.generateSubmit(ctx, bundle)
-	case arguments.CommandProblem:
-		err = g.generateProblem(ctx, bundle)
-	case arguments.CommandConfigInit,
-		arguments.CommandConfigShow,
-		arguments.CommandConfigPath,
-		arguments.CommandHelp,
-		arguments.CommandVersion:
-		// These commands need no live resources.
-		err = nil
-	default:
-		err = domain.Wrap(
-			domain.ErrUsage,
-			"generate resources",
-			fmt.Errorf("unsupported command %q", invocation.Command),
-		)
-	}
+	err := g.populateBundle(ctx, invocation, configurationValue, bundle)
 	if err != nil {
 		_ = bundle.Close()
 		return nil, err
@@ -366,8 +200,44 @@ func (g *Generator) Generate(
 	return bundle, nil
 }
 
+func (g *Generator) populateBundle(
+	ctx context.Context,
+	invocation arguments.Invocation,
+	cfg configuration.Configuration,
+	bundle *ExecutionResources,
+) error {
+	switch invocation.Command {
+	case arguments.CommandLogin:
+		return g.generateLogin(ctx, invocation, cfg, bundle)
+	case arguments.CommandLogout:
+		return g.generateLogout(ctx, cfg, bundle)
+	case arguments.CommandSubmit:
+		return g.generateSubmit(ctx, invocation, cfg, bundle)
+	case arguments.CommandProblem:
+		return g.generateProblem(ctx, invocation, cfg, bundle)
+	case arguments.CommandConfigInit:
+		return g.generateConfigInit(invocation, cfg, bundle)
+	case arguments.CommandConfigShow:
+		return generateConfigShow(cfg, bundle)
+	case arguments.CommandConfigPath:
+		return generateConfigPath(cfg, bundle)
+	case arguments.CommandHelp:
+		bundle.Help = &HelpPlan{
+			Topic: string(invocation.HelpTopic),
+			Text:  arguments.HelpText(invocation.HelpTopic),
+		}
+		return nil
+	case arguments.CommandVersion:
+		return nil
+	default:
+		return domain.Wrap(
+			domain.ErrUsage,
+			"generate resources",
+			fmt.Errorf("unsupported command %q", invocation.Command),
+		)
+	}
+}
+
 func pluginError(operation string, err error) error {
 	return domain.Wrap(domain.ErrPlugin, operation, err)
 }
-
-var _ port.Registrar = (*Registry)(nil)

@@ -8,8 +8,6 @@ import (
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
-	captchacommand "github.com/haomingbai/lgc/plugin/captcha/command"
-	captchamultimodal "github.com/haomingbai/lgc/plugin/captcha/multimodal"
 )
 
 func TestCaptchaOverridesMergeIntoSelectedProvider(t *testing.T) {
@@ -26,10 +24,10 @@ func TestCaptchaOverridesMergeIntoSelectedProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
-	if configurationValue.Plugins.Captcha != captchamultimodal.ProviderID {
+	if configurationValue.Plugins.Captcha != DefaultCaptchaProviderID {
 		t.Fatalf("captcha provider = %q", configurationValue.Plugins.Captcha)
 	}
-	providerConfig := configurationValue.PluginConfig[captchamultimodal.ProviderID]
+	providerConfig := configurationValue.PluginConfig[DefaultCaptchaProviderID]
 	if endpoint := decodeStringValue(t, providerConfig, "endpoint"); endpoint != "https://example.test/chat/completions" {
 		t.Fatalf("endpoint = %q", endpoint)
 	}
@@ -60,7 +58,7 @@ func TestCommandCaptchaOverrides(t *testing.T) {
 	isolateEnvironment(t)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
 		Command:            arguments.CommandLogin,
-		CaptchaProvider:    captchacommand.ProviderID,
+		CaptchaProvider:    CommandCaptchaProviderID,
 		CaptchaProviderSet: true,
 		CaptchaCommand:     "/bin/true",
 		CaptchaCommandSet:  true,
@@ -70,10 +68,10 @@ func TestCommandCaptchaOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
-	if configurationValue.Plugins.Captcha != captchacommand.ProviderID {
+	if configurationValue.Plugins.Captcha != CommandCaptchaProviderID {
 		t.Fatalf("captcha provider = %q", configurationValue.Plugins.Captcha)
 	}
-	providerConfig := configurationValue.PluginConfig[captchacommand.ProviderID]
+	providerConfig := configurationValue.PluginConfig[CommandCaptchaProviderID]
 	if executable := decodeStringValue(t, providerConfig, "executable"); executable != "/bin/true" {
 		t.Fatalf("executable = %q", executable)
 	}
@@ -83,7 +81,7 @@ func TestCaptchaOverrideRejectedForOtherProvider(t *testing.T) {
 	isolateEnvironment(t)
 	_, err := readConfiguration(t, arguments.Invocation{
 		Command:            arguments.CommandLogin,
-		CaptchaProvider:    captchacommand.ProviderID,
+		CaptchaProvider:    CommandCaptchaProviderID,
 		CaptchaProviderSet: true,
 		CaptchaEndpoint:    "https://example.test/chat",
 		CaptchaEndpointSet: true,
@@ -91,14 +89,25 @@ func TestCaptchaOverrideRejectedForOtherProvider(t *testing.T) {
 	if err == nil || !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("error = %v, want ErrUsage", err)
 	}
+
+	_, err = readConfiguration(t, arguments.Invocation{
+		Command:           arguments.CommandLogin,
+		CaptchaCommand:    "/bin/true",
+		CaptchaCommandSet: true,
+	})
+	if err == nil || !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("command override on multimodal error = %v, want ErrUsage", err)
+	}
 }
 
 func TestCaptchaArgumentPlaceholderValidation(t *testing.T) {
 	isolateEnvironment(t)
 	_, err := readConfiguration(t, arguments.Invocation{
 		Command:            arguments.CommandLogin,
-		CaptchaProvider:    captchacommand.ProviderID,
+		CaptchaProvider:    CommandCaptchaProviderID,
 		CaptchaProviderSet: true,
+		CaptchaCommand:     "/bin/true",
+		CaptchaCommandSet:  true,
 		CaptchaArgs:        []string{"no-placeholder"},
 		CaptchaArgsSet:     true,
 	})
@@ -122,7 +131,7 @@ func TestPartialProviderConfigurationKeepsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
-	providerConfig := configurationValue.PluginConfig[captchamultimodal.ProviderID]
+	providerConfig := configurationValue.PluginConfig[DefaultCaptchaProviderID]
 	if model := decodeStringValue(t, providerConfig, "model"); model != "custom-model" {
 		t.Fatalf("model = %q", model)
 	}
@@ -146,7 +155,7 @@ func TestLiteralAPIKeyIsAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
-	providerConfig := configurationValue.PluginConfig[captchamultimodal.ProviderID]
+	providerConfig := configurationValue.PluginConfig[DefaultCaptchaProviderID]
 	if key := decodeStringValue(t, providerConfig, "api_key"); key != "secret-value" {
 		t.Fatalf("api_key = %q", key)
 	}
@@ -186,7 +195,7 @@ func TestCaptchaAPIKeyEnvOverridesLiteralKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
-	providerConfig := configurationValue.PluginConfig[captchamultimodal.ProviderID]
+	providerConfig := configurationValue.PluginConfig[DefaultCaptchaProviderID]
 	if _, present := providerConfig["api_key"]; present {
 		t.Fatal("--captcha-api-key-env should supersede a literal api_key")
 	}
@@ -197,12 +206,13 @@ func TestCaptchaAPIKeyEnvOverridesLiteralKey(t *testing.T) {
 
 func TestMultimodalCaptchaRequiresCredential(t *testing.T) {
 	isolateEnvironment(t)
-	file := DefaultFile()
-	file.PluginConfig[captchamultimodal.ProviderID] = port.ProviderConfig{
+	catalog := newFakeCatalog()
+	file := DefaultFile(catalog)
+	file.PluginConfig[DefaultCaptchaProviderID] = port.ProviderConfig{
 		"endpoint": json.RawMessage(`"https://example.test/chat/completions"`),
 		"model":    json.RawMessage(`"model-name"`),
 	}
-	if err := validateFile(file); err == nil || !errors.Is(err, domain.ErrUsage) {
+	if err := validateFile(file, catalog); err == nil || !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("error = %v, want ErrUsage", err)
 	}
 }

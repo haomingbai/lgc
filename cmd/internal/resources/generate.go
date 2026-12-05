@@ -3,103 +3,181 @@ package resources
 import (
 	"context"
 	"fmt"
-	"time"
 
+	"github.com/haomingbai/lgc/cmd/internal/arguments"
+	"github.com/haomingbai/lgc/cmd/internal/configuration"
 	"github.com/haomingbai/lgc/lib/config"
 	"github.com/haomingbai/lgc/lib/domain"
-	"github.com/haomingbai/lgc/lib/judge"
 	"github.com/haomingbai/lgc/lib/port"
 	"github.com/haomingbai/lgc/lib/session"
-	"github.com/haomingbai/lgc/lib/submission"
 )
-
-// Verified fallback routes used when the runtime snapshot omits a template.
-const (
-	defaultSubmitRoute            = "/fe/api/problem/submit/{pid}"
-	defaultSubmissionCaptchaRoute = "/api/verify/captcha"
-	defaultRecordRoute            = "/record/{id}"
-)
-
-func routeOr(snapshot config.RuntimeSnapshot, name, fallback string) string {
-	if value, ok := snapshot.Route(name); ok {
-		return value
-	}
-	return fallback
-}
-
-func maxPollDelay(initial time.Duration) time.Duration {
-	maximum := initial * 8
-	if maximum < initial || maximum <= 0 {
-		return initial
-	}
-	return maximum
-}
 
 func (g *Generator) generateLogin(
 	ctx context.Context,
+	invocation arguments.Invocation,
+	cfg configuration.Configuration,
 	bundle *ExecutionResources,
 ) error {
-	cfg := bundle.Configuration
-
 	solver, err := g.openCaptcha(ctx, cfg, cfg.Plugins.Captcha)
 	if err != nil {
 		return err
 	}
-	bundle.Captcha = solver
 	bundle.track(solver)
 
 	store, err := g.openSessionStore(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	bundle.SessionStore = store
 	bundle.track(store)
 
+	retries := cfg.CaptchaRetries
 	luoguSession, err := session.NewSession(session.SessionOptions{
 		BaseURL:        cfg.BaseURL,
 		RequestTimeout: cfg.RequestTimeout,
 		CaptchaSolver:  solver,
+		CaptchaRetries: &retries,
 	})
 	if err != nil {
 		return err
 	}
-	bundle.LuoguSession = luoguSession
 	bundle.track(luoguSession)
+
+	account := cfg.Account
+	if invocation.AccountSet {
+		account = invocation.Account
+	}
+	bundle.Login = &LoginPlan{
+		Account:        account,
+		PasswordEnv:    invocation.PasswordEnv,
+		PasswordEnvSet: invocation.PasswordEnvSet,
+		PasswordStdin:  invocation.PasswordStdinSet && invocation.PasswordStdin,
+		Session:        luoguSession,
+		SessionStore:   store,
+	}
 	return nil
 }
 
 func (g *Generator) generateLogout(
 	ctx context.Context,
+	cfg configuration.Configuration,
 	bundle *ExecutionResources,
 ) error {
-	store, err := g.openSessionStore(ctx, bundle.Configuration)
+	store, err := g.openSessionStore(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	bundle.SessionStore = store
 	bundle.track(store)
+	bundle.Logout = &LogoutPlan{SessionStore: store}
 	return nil
 }
 
 func (g *Generator) generateSubmit(
 	ctx context.Context,
+	invocation arguments.Invocation,
+	cfg configuration.Configuration,
 	bundle *ExecutionResources,
 ) error {
-	cfg := bundle.Configuration
-
-	store, err := g.openSessionStore(ctx, cfg)
+	store, snapshot, err := g.loadSubmitSession(ctx, cfg, bundle)
 	if err != nil {
 		return err
 	}
-	bundle.SessionStore = store
+	sourceText, err := g.readSource(invocation)
+	if err != nil {
+		return err
+	}
+	solver, err := g.openOptionalCaptcha(ctx, cfg, bundle)
+	if err != nil {
+		return err
+	}
+	luoguSession, err := session.RestoreSession(session.SessionOptions{
+		BaseURL:        cfg.BaseURL,
+		RequestTimeout: cfg.RequestTimeout,
+		CaptchaSolver:  solver,
+	}, snapshot)
+	if err != nil {
+		return domain.Wrap(domain.ErrUnauthenticated, "restore session", err)
+	}
+	bundle.track(luoguSession)
+
+	catalog, err := config.NewCatalog(config.DefaultSnapshot())
+	if err != nil {
+		return domain.Wrap(domain.ErrMalformedUpstream, "create runtime catalog", err)
+	}
+	updateSource, err := g.openOptionalRecordUpdate(ctx, cfg, luoguSession, bundle)
+	if err != nil {
+		return err
+	}
+
+	bundle.Submit = buildSubmitPlan(
+		invocation,
+		cfg,
+		sourceText,
+		luoguSession,
+		store,
+		catalog,
+		solver,
+		updateSource,
+	)
+	return nil
+}
+
+func buildSubmitPlan(
+	invocation arguments.Invocation,
+	cfg configuration.Configuration,
+	sourceText string,
+	luoguSession *session.LuoguSession,
+	store port.SessionStore,
+	catalog *config.Catalog,
+	solver port.CaptchaSolver,
+	updateSource port.RecordUpdateSource,
+) *SubmitPlan {
+	language := cfg.DefaultLanguage
+	if invocation.LanguageSet {
+		language = invocation.Language
+	}
+	wait := true
+	if invocation.WaitSet {
+		wait = invocation.Wait
+	}
+	return &SubmitPlan{
+		ProblemID:          invocation.ProblemID,
+		Language:           language,
+		SourceText:         sourceText,
+		RequestO2:          invocation.RequestO2,
+		Wait:               wait,
+		CaptchaRetries:     cfg.CaptchaRetries,
+		PollInterval:       cfg.PollInterval,
+		JudgeTimeout:       cfg.JudgeTimeout,
+		Session:            luoguSession,
+		SessionStore:       store,
+		Catalog:            catalog,
+		CatalogLoader:      config.NewHTTPLoader(),
+		CaptchaSolver:      solver,
+		RecordUpdateSource: updateSource,
+	}
+}
+
+func (g *Generator) loadSubmitSession(
+	ctx context.Context,
+	cfg configuration.Configuration,
+	bundle *ExecutionResources,
+) (port.SessionStore, session.SessionSnapshot, error) {
+	store, err := g.openSessionStore(ctx, cfg)
+	if err != nil {
+		return nil, session.SessionSnapshot{}, err
+	}
 	bundle.track(store)
 
 	envelope, found, err := store.Load(ctx, cfg.Profile)
 	if err != nil {
-		return domain.Wrap(domain.ErrPlugin, "load session snapshot", err)
+		return nil, session.SessionSnapshot{}, domain.Wrap(
+			domain.ErrPlugin,
+			"load session snapshot",
+			err,
+		)
 	}
 	if !found {
-		return domain.Wrap(
+		return nil, session.SessionSnapshot{}, domain.Wrap(
 			domain.ErrUnauthenticated,
 			"load session snapshot",
 			fmt.Errorf(
@@ -111,127 +189,146 @@ func (g *Generator) generateSubmit(
 	}
 	snapshot, err := session.DecodeSessionSnapshot(envelope)
 	if err != nil {
-		return domain.Wrap(domain.ErrUnauthenticated, "decode session snapshot", err)
+		return nil, session.SessionSnapshot{}, domain.Wrap(
+			domain.ErrUnauthenticated,
+			"decode session snapshot",
+			err,
+		)
 	}
+	return store, snapshot, nil
+}
 
-	sourceText, err := g.readSource(bundle.Invocation)
+func (g *Generator) openOptionalCaptcha(
+	ctx context.Context,
+	cfg configuration.Configuration,
+	bundle *ExecutionResources,
+) (port.CaptchaSolver, error) {
+	if cfg.Plugins.Captcha == "" {
+		return nil, nil
+	}
+	solver, err := g.openCaptcha(ctx, cfg, cfg.Plugins.Captcha)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	bundle.SourceText = sourceText
+	bundle.track(solver)
+	return solver, nil
+}
 
-	var solver port.CaptchaSolver
-	if cfg.Plugins.Captcha != "" {
-		solver, err = g.openCaptcha(ctx, cfg, cfg.Plugins.Captcha)
-		if err != nil {
-			return err
-		}
-		bundle.Captcha = solver
-		bundle.track(solver)
+func (g *Generator) openOptionalRecordUpdate(
+	ctx context.Context,
+	cfg configuration.Configuration,
+	luoguSession *session.LuoguSession,
+	bundle *ExecutionResources,
+) (port.RecordUpdateSource, error) {
+	if cfg.Plugins.RecordUpdate == "" {
+		return nil, nil
 	}
-
-	luoguSession, err := session.RestoreSession(session.SessionOptions{
-		BaseURL:        cfg.BaseURL,
-		RequestTimeout: cfg.RequestTimeout,
-		CaptchaSolver:  solver,
-	}, snapshot)
-	if err != nil {
-		return domain.Wrap(domain.ErrUnauthenticated, "restore session", err)
-	}
-	bundle.LuoguSession = luoguSession
-	bundle.track(luoguSession)
-
-	catalog, err := config.NewCatalog(config.DefaultSnapshot())
-	if err != nil {
-		return domain.Wrap(domain.ErrMalformedUpstream, "create runtime catalog", err)
-	}
-	runtimeSnapshot, err := config.NewHTTPLoader().Refresh(ctx, luoguSession)
-	if err != nil {
-		return err
-	}
-	if err := catalog.Replace(runtimeSnapshot); err != nil {
-		return domain.Wrap(domain.ErrMalformedUpstream, "publish runtime catalog", err)
-	}
-	bundle.Catalog = catalog
-
-	current := catalog.Current()
-	submissionExecutor := submission.NewSubmissionExecutor(
-		submission.NewSubmissionEncoder(),
-		solver,
-		submission.SubmissionRoutes{
-			Submit:            routeOr(current, "api.problem.submit", defaultSubmitRoute),
-			SubmissionCaptcha: routeOr(current, "api.verify.captcha", defaultSubmissionCaptchaRoute),
-		},
-	)
-	submissionExecutor.MaxCaptchaRetries = cfg.CaptchaRetries
-	bundle.SubmissionBuilder = submission.NewSubmissionBuilder(catalog)
-	bundle.SubmissionExecutor = submissionExecutor
-
-	var updateSource port.RecordUpdateSource
-	if cfg.Plugins.RecordUpdate != "" {
-		if factory, ok := g.registry.recordUpdateFactory(cfg.Plugins.RecordUpdate); ok {
-			source, sourceErr := factory(
-				ctx,
-				luoguSession,
-				cloneProviderConfig(cfg.PluginConfig[cfg.Plugins.RecordUpdate]),
-			)
-			if sourceErr != nil {
-				return pluginError(
-					"open record update source "+cfg.Plugins.RecordUpdate,
-					sourceErr,
-				)
-			}
-			if source != nil {
-				updateSource = source
-				bundle.RecordUpdateSource = source
-				bundle.track(source)
-			}
-		}
+	factory, ok := g.registry.recordUpdateFactory(cfg.Plugins.RecordUpdate)
+	if !ok {
 		// An optional update provider that is not bundled falls back to the
 		// required HTTP polling path.
+		return nil, nil
 	}
-
-	bundle.JudgeObserver = judge.NewJudgeObserver(
+	source, err := factory(
+		ctx,
 		luoguSession,
-		catalog,
-		routeOr(current, "record.show", defaultRecordRoute),
-		updateSource,
-		judge.ObservationPolicy{
-			InitialPollDelay: cfg.PollInterval,
-			MaxPollDelay:     maxPollDelay(cfg.PollInterval),
-			PollTimeout:      cfg.JudgeTimeout,
-		},
+		cloneProviderConfig(cfg.PluginConfig[cfg.Plugins.RecordUpdate]),
 	)
-	return nil
+	if err != nil {
+		return nil, pluginError(
+			"open record update source "+cfg.Plugins.RecordUpdate,
+			err,
+		)
+	}
+	if source != nil {
+		bundle.track(source)
+	}
+	return source, nil
 }
 
 func (g *Generator) generateProblem(
 	ctx context.Context,
+	invocation arguments.Invocation,
+	cfg configuration.Configuration,
 	bundle *ExecutionResources,
 ) error {
-	luoguSession, err := g.openOptionalSession(ctx, bundle)
+	luoguSession, err := g.openOptionalSession(ctx, cfg, bundle)
 	if err != nil {
 		return err
 	}
-	bundle.LuoguSession = luoguSession
 	bundle.track(luoguSession)
 
-	loader, err := g.openProblemLoader(ctx, bundle.Configuration, luoguSession)
+	loader, err := g.openProblemLoader(ctx, cfg, luoguSession)
 	if err != nil {
 		return err
 	}
-	bundle.ProblemLoader = loader
 	bundle.track(loader)
+	bundle.Problem = &ProblemPlan{
+		ProblemID: invocation.ProblemID,
+		Loader:    loader,
+	}
 	return nil
+}
+
+func (g *Generator) generateConfigInit(
+	invocation arguments.Invocation,
+	cfg configuration.Configuration,
+	bundle *ExecutionResources,
+) error {
+	path, err := resolveConfigPath(cfg.Path)
+	if err != nil {
+		return err
+	}
+	content, err := configuration.Encode(configuration.DefaultFile(g.registry))
+	if err != nil {
+		return err
+	}
+	bundle.ConfigInit = &ConfigInitPlan{
+		Path:    path,
+		Force:   invocation.ConfigForce,
+		Content: content,
+	}
+	return nil
+}
+
+func generateConfigShow(
+	cfg configuration.Configuration,
+	bundle *ExecutionResources,
+) error {
+	content, err := configuration.Encode(configuration.EffectiveFile(cfg))
+	if err != nil {
+		return err
+	}
+	bundle.ConfigShow = &ConfigShowPlan{Content: content}
+	return nil
+}
+
+func generateConfigPath(
+	cfg configuration.Configuration,
+	bundle *ExecutionResources,
+) error {
+	path, err := resolveConfigPath(cfg.Path)
+	if err != nil {
+		return err
+	}
+	bundle.ConfigPath = &ConfigPathPlan{Path: path}
+	return nil
+}
+
+func resolveConfigPath(path string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	return configuration.DefaultPath()
 }
 
 // openOptionalSession restores a saved session when one exists. Anonymous
 // access is allowed when the profile has no saved snapshot.
 func (g *Generator) openOptionalSession(
 	ctx context.Context,
+	cfg configuration.Configuration,
 	bundle *ExecutionResources,
 ) (*session.LuoguSession, error) {
-	cfg := bundle.Configuration
 	options := session.SessionOptions{
 		BaseURL:        cfg.BaseURL,
 		RequestTimeout: cfg.RequestTimeout,
@@ -245,7 +342,6 @@ func (g *Generator) openOptionalSession(
 	if err != nil {
 		return nil, err
 	}
-	bundle.SessionStore = store
 	bundle.track(store)
 
 	envelope, found, err := store.Load(ctx, cfg.Profile)

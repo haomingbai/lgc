@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
+	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"golang.org/x/term"
 )
 
@@ -17,14 +17,14 @@ const (
 
 // readPassword obtains the transient login password. It never accepts the
 // password as an ordinary command-line value and never echoes it.
-func (e *Executor) readPassword(invocation arguments.Invocation) (string, error) {
-	if invocation.PasswordStdinSet && invocation.PasswordStdin {
+func (e *Executor) readPassword(plan *resources.LoginPlan) (string, error) {
+	if plan.PasswordStdin {
 		return e.readPasswordFromStdin()
 	}
 
 	name := defaultPasswordEnvironment
-	if invocation.PasswordEnvSet {
-		name = invocation.PasswordEnv
+	if plan.PasswordEnvSet {
+		name = plan.PasswordEnv
 	}
 	value, present := os.LookupEnv(name)
 	if present {
@@ -33,7 +33,7 @@ func (e *Executor) readPassword(invocation arguments.Invocation) (string, error)
 		}
 		return value, nil
 	}
-	if invocation.PasswordEnvSet {
+	if plan.PasswordEnvSet {
 		return "", usageError("password environment variable %s is not set", name)
 	}
 

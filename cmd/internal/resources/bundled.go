@@ -30,47 +30,18 @@ var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // package never registers it by itself.
 func NewBundledRegistry() (*Registry, error) {
 	registry := NewRegistry()
-
-	if err := registry.RegisterCaptcha(
-		captchacommand.NewProvider().Descriptor(),
-		func(ctx context.Context, providerConfig port.ProviderConfig) (port.CaptchaSolver, error) {
-			return captchacommand.NewSolver(ctx, providerConfig)
-		},
-	); err != nil {
-		return nil, err
+	ctx := context.Background()
+	providers := []port.Provider{
+		captchacommand.NewProvider(),
+		captchamultimodal.NewProvider(),
+		sessionfile.NewProvider(),
+		problemhttp.NewProvider(),
 	}
-
-	if err := registry.RegisterCaptcha(
-		captchamultimodal.NewProvider().Descriptor(),
-		func(ctx context.Context, providerConfig port.ProviderConfig) (port.CaptchaSolver, error) {
-			return captchamultimodal.NewSolver(ctx, providerConfig)
-		},
-	); err != nil {
-		return nil, err
+	for _, provider := range providers {
+		if err := registry.RegisterProvider(ctx, provider); err != nil {
+			return nil, err
+		}
 	}
-
-	if err := registry.RegisterSessionStore(
-		sessionfile.NewProvider().Descriptor(),
-		func(ctx context.Context, providerConfig port.ProviderConfig) (port.SessionStore, error) {
-			return sessionfile.NewStore(ctx, providerConfig)
-		},
-	); err != nil {
-		return nil, err
-	}
-
-	if err := registry.RegisterProblemLoader(
-		problemhttp.NewProvider().Descriptor(),
-		func(
-			ctx context.Context,
-			requester port.AuthorizedRequester,
-			providerConfig port.ProviderConfig,
-		) (port.ProblemLoader, error) {
-			return problemhttp.NewLoader(ctx, requester, providerConfig)
-		},
-	); err != nil {
-		return nil, err
-	}
-
 	return registry, nil
 }
 
@@ -94,19 +65,12 @@ func resolveCaptchaProviderConfig(source port.ProviderConfig) (port.ProviderConf
 	if resolved == nil {
 		resolved = make(port.ProviderConfig)
 	}
-
-	if rawKey, present := resolved["api_key"]; present &&
-		len(rawKey) > 0 && strings.TrimSpace(string(rawKey)) != "null" {
-		var key string
-		if err := json.Unmarshal(rawKey, &key); err != nil {
-			return nil, pluginError(
-				"resolve CAPTCHA secret",
-				errors.New("api_key must be a string"),
-			)
-		}
-		if strings.TrimSpace(key) != "" {
-			return resolved, nil
-		}
+	hasLiteral, err := hasLiteralAPIKey(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if hasLiteral {
+		return resolved, nil
 	}
 
 	rawReference, present := resolved["api_key_ref"]
@@ -141,12 +105,33 @@ func resolveCaptchaProviderConfig(source port.ProviderConfig) (port.ProviderConf
 			fmt.Errorf("environment variable %s is not set", name),
 		)
 	}
+	if strings.TrimSpace(value) == "" {
+		return nil, pluginError(
+			"resolve CAPTCHA secret",
+			fmt.Errorf("environment variable %s is empty", name),
+		)
+	}
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return nil, pluginError("resolve CAPTCHA secret", err)
 	}
 	resolved["api_key"] = encoded
 	return resolved, nil
+}
+
+func hasLiteralAPIKey(resolved port.ProviderConfig) (bool, error) {
+	rawKey, present := resolved["api_key"]
+	if !present || len(rawKey) == 0 || strings.TrimSpace(string(rawKey)) == "null" {
+		return false, nil
+	}
+	var key string
+	if err := json.Unmarshal(rawKey, &key); err != nil {
+		return false, pluginError(
+			"resolve CAPTCHA secret",
+			errors.New("api_key must be a string"),
+		)
+	}
+	return strings.TrimSpace(key) != "", nil
 }
 
 func (g *Generator) openCaptcha(

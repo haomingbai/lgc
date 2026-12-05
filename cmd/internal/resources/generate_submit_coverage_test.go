@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -14,15 +15,27 @@ import (
 	"github.com/haomingbai/lgc/lib/port"
 )
 
-func TestCoverageGenerateSubmitRuntime(t *testing.T) {
+func TestCoverageGenerateSubmitNoNetworkIO(t *testing.T) {
 	registry := NewRegistry()
 	store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
 	cmdCovRegisterStore(t, registry, "test.store", store)
-	server := cmdCovRuntimeServer(t, http.StatusOK, cmdCovFullRoutes)
+
+	// Assert that generateSubmit performs zero network calls by failing on any HTTP hit.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected HTTP request during Generate: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+
+	invocation := cmdCovSubmitInvocation("int main() {}")
+	invocation.Language = "C++20"
+	invocation.LanguageSet = true
+	invocation.Wait = false
+	invocation.WaitSet = true
 
 	bundle, err := NewGenerator(registry).Generate(
 		context.Background(),
-		cmdCovSubmitInvocation("int main() {}"),
+		invocation,
 		cmdCovSubmitConfig(
 			server.URL,
 			t.TempDir(),
@@ -33,16 +46,21 @@ func TestCoverageGenerateSubmitRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit generation failed: %v", err)
 	}
-	if bundle.SourceText != "int main() {}" {
-		t.Fatalf("source text = %q", bundle.SourceText)
+	if bundle.Submit == nil {
+		t.Fatal("submit plan is nil")
 	}
-	if bundle.LuoguSession == nil || bundle.Catalog == nil ||
-		bundle.SubmissionBuilder == nil || bundle.SubmissionExecutor == nil ||
-		bundle.JudgeObserver == nil {
-		t.Fatalf("submit bundle is incomplete: %+v", bundle)
+	if bundle.Submit.SourceText != "int main() {}" {
+		t.Fatalf("source text = %q", bundle.Submit.SourceText)
 	}
-	if bundle.SessionStore != store {
-		t.Fatalf("session store = %v, want the registered fake", bundle.SessionStore)
+	if bundle.Submit.Language != "C++20" || bundle.Submit.Wait {
+		t.Fatalf("submit plan language/wait = %q / %v", bundle.Submit.Language, bundle.Submit.Wait)
+	}
+	if bundle.Submit.Session == nil || bundle.Submit.Catalog == nil ||
+		bundle.Submit.CatalogLoader == nil {
+		t.Fatalf("submit bundle is incomplete: %+v", bundle.Submit)
+	}
+	if bundle.Submit.SessionStore != store {
+		t.Fatalf("session store = %v, want the registered fake", bundle.Submit.SessionStore)
 	}
 	if store.loads != 1 {
 		t.Fatalf("store loads = %d, want 1", store.loads)
@@ -68,13 +86,12 @@ func TestCoverageGenerateSubmitWithCaptcha(t *testing.T) {
 	); err != nil {
 		t.Fatalf("register CAPTCHA: %v", err)
 	}
-	server := cmdCovRuntimeServer(t, http.StatusOK, cmdCovFullRoutes)
 
 	bundle, err := NewGenerator(registry).Generate(
 		context.Background(),
 		cmdCovSubmitInvocation("int main() {}"),
 		cmdCovSubmitConfig(
-			server.URL,
+			"https://example.test",
 			t.TempDir(),
 			configuration.PluginSelection{
 				SessionStore: "test.store",
@@ -86,41 +103,14 @@ func TestCoverageGenerateSubmitWithCaptcha(t *testing.T) {
 	if err != nil {
 		t.Fatalf("submit generation with CAPTCHA failed: %v", err)
 	}
-	if bundle.Captcha != solver {
-		t.Fatalf("CAPTCHA solver = %v, want the registered fake", bundle.Captcha)
+	if bundle.Submit.CaptchaSolver != solver {
+		t.Fatalf("CAPTCHA solver = %v, want the registered fake", bundle.Submit.CaptchaSolver)
 	}
 	if err := bundle.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
 	}
 	if solver.closes != 1 {
 		t.Fatalf("solver close count = %d, want 1", solver.closes)
-	}
-}
-
-func TestCoverageGenerateSubmitRouteFallback(t *testing.T) {
-	registry := NewRegistry()
-	store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
-	cmdCovRegisterStore(t, registry, "test.store", store)
-	server := cmdCovRuntimeServer(t, http.StatusOK, cmdCovPartialRoutes)
-
-	bundle, err := NewGenerator(registry).Generate(
-		context.Background(),
-		cmdCovSubmitInvocation("int main() {}"),
-		cmdCovSubmitConfig(
-			server.URL,
-			t.TempDir(),
-			configuration.PluginSelection{SessionStore: "test.store"},
-			nil,
-		),
-	)
-	if err != nil {
-		t.Fatalf("submit generation with fallback routes failed: %v", err)
-	}
-	if bundle.SubmissionExecutor == nil || bundle.JudgeObserver == nil {
-		t.Fatalf("fallback submit bundle is incomplete: %+v", bundle)
-	}
-	if err := bundle.Close(); err != nil {
-		t.Fatalf("close failed: %v", err)
 	}
 }
 
@@ -270,66 +260,6 @@ func TestCoverageGenerateSubmitFailures(t *testing.T) {
 		if err == nil || !errors.Is(err, domain.ErrUnauthenticated) ||
 			!strings.Contains(err.Error(), "restore session") {
 			t.Fatalf("error = %v, want restore failure", err)
-		}
-	})
-
-	t.Run("runtime config unauthorized", func(t *testing.T) {
-		registry := NewRegistry()
-		store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
-		cmdCovRegisterStore(t, registry, "test.store", store)
-		server := cmdCovRuntimeServer(t, http.StatusUnauthorized, ``)
-		_, err := NewGenerator(registry).Generate(
-			context.Background(),
-			cmdCovSubmitInvocation("code"),
-			cmdCovSubmitConfig(
-				server.URL,
-				t.TempDir(),
-				configuration.PluginSelection{SessionStore: "test.store"},
-				nil,
-			),
-		)
-		if err == nil || !errors.Is(err, domain.ErrUnauthenticated) {
-			t.Fatalf("error = %v, want ErrUnauthenticated", err)
-		}
-	})
-
-	t.Run("runtime config server failure", func(t *testing.T) {
-		registry := NewRegistry()
-		store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
-		cmdCovRegisterStore(t, registry, "test.store", store)
-		server := cmdCovRuntimeServer(t, http.StatusInternalServerError, ``)
-		_, err := NewGenerator(registry).Generate(
-			context.Background(),
-			cmdCovSubmitInvocation("code"),
-			cmdCovSubmitConfig(
-				server.URL,
-				t.TempDir(),
-				configuration.PluginSelection{SessionStore: "test.store"},
-				nil,
-			),
-		)
-		if err == nil || !errors.Is(err, domain.ErrMalformedUpstream) {
-			t.Fatalf("error = %v, want ErrMalformedUpstream", err)
-		}
-	})
-
-	t.Run("runtime config malformed body", func(t *testing.T) {
-		registry := NewRegistry()
-		store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
-		cmdCovRegisterStore(t, registry, "test.store", store)
-		server := cmdCovRuntimeServer(t, http.StatusOK, `{"route":`)
-		_, err := NewGenerator(registry).Generate(
-			context.Background(),
-			cmdCovSubmitInvocation("code"),
-			cmdCovSubmitConfig(
-				server.URL,
-				t.TempDir(),
-				configuration.PluginSelection{SessionStore: "test.store"},
-				nil,
-			),
-		)
-		if err == nil || !errors.Is(err, domain.ErrMalformedUpstream) {
-			t.Fatalf("error = %v, want ErrMalformedUpstream", err)
 		}
 	})
 }

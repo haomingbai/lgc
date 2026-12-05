@@ -16,18 +16,22 @@ import (
 	"time"
 
 	"github.com/haomingbai/lgc/cmd/internal/configuration"
+	"github.com/haomingbai/lgc/cmd/internal/resources"
 )
 
 type fakeLuogu struct {
 	server *httptest.Server
 
-	mu             sync.Mutex
-	lastSubmit     map[string]any
-	recordStatus   int32
-	recordRequests int32
-	captchaRejects int32
-	captchaFetches int32
-	submitPosts    int32
+	mu                  sync.Mutex
+	lastSubmit          map[string]any
+	recordStatus        int32
+	recordRequests      int32
+	captchaRejects      int32
+	captchaFetches      int32
+	submitPosts         int32
+	loginCaptchaRejects int32
+	loginCaptchaFetches int32
+	loginPosts          int32
 }
 
 func newFakeLuogu(t *testing.T) *fakeLuogu {
@@ -47,16 +51,24 @@ func newFakeLuogu(t *testing.T) *fakeLuogu {
 		fmt.Fprint(writer, `<meta name="csrf-token" content="root-csrf">`)
 	})
 	mux.HandleFunc("/lg4/captcha", func(writer http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&fake.loginCaptchaFetches, 1)
 		writer.Header().Set("Content-Type", "image/jpeg")
 		_, _ = writer.Write([]byte{0xFF, 0xD8, 0xFF, 0xD9})
 	})
 	mux.HandleFunc("/do-auth/password", func(writer http.ResponseWriter, request *http.Request) {
+		atomic.AddInt32(&fake.loginPosts, 1)
 		var payload struct {
 			Username string `json:"username"`
 			Password string `json:"password"`
 			Captcha  string `json:"captcha"`
 		}
 		_ = json.NewDecoder(request.Body).Decode(&payload)
+		if atomic.LoadInt32(&fake.loginCaptchaRejects) > 0 {
+			atomic.AddInt32(&fake.loginCaptchaRejects, -1)
+			writer.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(writer, `{"errorType":"CaptchaChallengeException"}`)
+			return
+		}
 		if payload.Username != "tester" || payload.Password != "secret" || payload.Captcha != "abcd" {
 			writer.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(writer, `{"errorType":"CaptchaChallengeException"}`)
@@ -175,12 +187,31 @@ func (f *fakeLuogu) setCaptchaRejects(count int32) {
 	atomic.StoreInt32(&f.captchaRejects, count)
 }
 
+func (f *fakeLuogu) setLoginCaptchaRejects(count int32) {
+	atomic.StoreInt32(&f.loginCaptchaRejects, count)
+}
+
+func (f *fakeLuogu) resetCounters() {
+	atomic.StoreInt32(&f.captchaFetches, 0)
+	atomic.StoreInt32(&f.submitPosts, 0)
+	atomic.StoreInt32(&f.loginCaptchaFetches, 0)
+	atomic.StoreInt32(&f.loginPosts, 0)
+}
+
 func (f *fakeLuogu) challengeFetches() int {
 	return int(atomic.LoadInt32(&f.captchaFetches))
 }
 
 func (f *fakeLuogu) submitPostsCount() int {
 	return int(atomic.LoadInt32(&f.submitPosts))
+}
+
+func (f *fakeLuogu) loginPostsCount() int {
+	return int(atomic.LoadInt32(&f.loginPosts))
+}
+
+func (f *fakeLuogu) loginCaptchaFetchesCount() int {
+	return int(atomic.LoadInt32(&f.loginCaptchaFetches))
 }
 
 func (f *fakeLuogu) lastSubmission(t *testing.T) map[string]any {
@@ -202,12 +233,21 @@ func setJSONField(t *testing.T, config map[string]json.RawMessage, key string, v
 	config[key] = encoded
 }
 
+func defaultTestFile(t *testing.T) configuration.File {
+	t.Helper()
+	registry, err := resources.NewBundledRegistry()
+	if err != nil {
+		t.Fatalf("NewBundledRegistry: %v", err)
+	}
+	return configuration.DefaultFile(registry)
+}
+
 func writeTestConfig(
 	t *testing.T,
 	serverURL, configPath, account, language, judgeTimeout string,
 ) string {
 	t.Helper()
-	file := configuration.DefaultFile()
+	file := defaultTestFile(t)
 	file.BaseURL = serverURL
 	file.Account = account
 	file.Language = language
@@ -215,7 +255,7 @@ func writeTestConfig(
 	file.JudgeTimeout = judgeTimeout
 	sessionDirectory := t.TempDir()
 	file.SessionDir = sessionDirectory
-	multimodal := file.PluginConfig["lgc.captcha.multimodal"]
+	multimodal := file.PluginConfig[configuration.DefaultCaptchaProviderID]
 	setJSONField(t, multimodal, "endpoint", serverURL+"/chat/completions")
 	setJSONField(t, multimodal, "model", "test-model")
 	setJSONField(t, multimodal, "api_key_ref", "env:LGC_TEST_API_KEY")

@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -44,34 +43,39 @@ func runWithStreams(
 	stdout io.Writer,
 	stderr io.Writer,
 ) int {
+	exec := executor.NewExecutorWithStreams(stdout, stderr, stdin)
+
 	invocation, err := arguments.NewReader().Read(argv)
 	if err != nil {
-		fmt.Fprintf(stderr, "lgc: %v\n", err)
-		return int(executor.ExitCodeForError(err))
+		_, exitCode := exec.WriteError("", arguments.HasJSONFlag(argv), err)
+		return int(exitCode)
 	}
 
-	configurationValue, err := configuration.NewReader().Read(ctx, invocation)
-	if err != nil {
-		fmt.Fprintf(stderr, "lgc: %v\n", err)
-		return int(executor.ExitCodeForError(err))
-	}
+	command := string(invocation.Command)
+	jsonOutput := invocation.OutputMode == arguments.OutputJSON ||
+		(invocation.Command == arguments.CommandProblem && invocation.RawProblem)
 
 	registry, err := resources.NewBundledRegistry()
 	if err != nil {
-		fmt.Fprintf(stderr, "lgc: %v\n", err)
-		return int(executor.ExitCodeForError(err))
+		_, exitCode := exec.WriteError(command, jsonOutput, err)
+		return int(exitCode)
+	}
+
+	configurationValue, err := configuration.NewReader(registry).Read(ctx, invocation)
+	if err != nil {
+		_, exitCode := exec.WriteError(command, jsonOutput, err)
+		return int(exitCode)
 	}
 
 	bundle, err := resources.NewGenerator(registry).
 		WithStdin(stdin).
 		Generate(ctx, invocation, configurationValue)
 	if err != nil {
-		fmt.Fprintf(stderr, "lgc: %v\n", err)
-		return int(executor.ExitCodeForError(err))
+		_, exitCode := exec.WriteError(command, jsonOutput, err)
+		return int(exitCode)
 	}
 	defer bundle.Close()
 
-	_, exitCode := executor.NewExecutorWithStreams(stdout, stderr, stdin).
-		Execute(ctx, bundle)
+	_, exitCode := exec.Execute(ctx, bundle)
 	return int(exitCode)
 }

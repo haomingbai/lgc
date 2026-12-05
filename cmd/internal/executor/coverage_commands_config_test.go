@@ -9,70 +9,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
-	"github.com/haomingbai/lgc/cmd/internal/configuration"
 	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/domain"
-	"github.com/haomingbai/lgc/lib/port"
 )
 
-// covExecutorSetConfigEnvironment points every platform directory policy at
-// the supplied root so default-path tests are host independent.
-func covExecutorSetConfigEnvironment(t *testing.T, root string) {
-	t.Helper()
-	t.Setenv("XDG_CONFIG_HOME", root)
-	t.Setenv("XDG_STATE_HOME", root)
-	t.Setenv("HOME", root)
-	t.Setenv("LOCALAPPDATA", root)
-	t.Setenv("APPDATA", root)
-}
-
-func TestCoverageConfigInitDefaultPath(t *testing.T) {
-	root := t.TempDir()
-	covExecutorSetConfigEnvironment(t, root)
+func TestCoverageConfigInitIncompletePlan(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigInit,
-			OutputMode: arguments.OutputText,
-		},
-	}
-	result, exitCode, stdout, stderr := executeBundle(t, bundle)
-	if exitCode != ExitSuccess {
-		t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
-	}
-	data, ok := result.Data.(configInitData)
-	if !ok || !data.Created || !filepath.IsAbs(data.Path) {
-		t.Fatalf("config init data = %+v", result.Data)
-	}
-	info, err := os.Stat(data.Path)
-	if err != nil {
-		t.Fatalf("stat default configuration: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("configuration mode = %o", info.Mode().Perm())
-	}
-	if !strings.Contains(stdout, data.Path) {
-		t.Fatalf("stdout = %q", stdout)
-	}
-}
-
-func TestCoverageConfigInitDefaultPathFailure(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", "relative-path-is-ignored")
-	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
-	t.Setenv("LOCALAPPDATA", "")
-	t.Setenv("APPDATA", "")
-	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigInit,
-			OutputMode: arguments.OutputText,
-		},
+		Command: resources.CommandConfigInit,
 	}
 	result, exitCode, _, _ := executeBundle(t, bundle)
-	if exitCode != ExitUsage {
-		t.Fatalf("exit = %d, want %d", exitCode, ExitUsage)
+	if exitCode != ExitInternal {
+		t.Fatalf("exit = %d, want %d", exitCode, ExitInternal)
 	}
-	if result.Error == nil || result.Error.Category != "usage" {
+	if result.Error == nil || result.Error.Category != "internal" {
 		t.Fatalf("result error = %+v", result.Error)
 	}
 }
@@ -83,12 +32,10 @@ func TestCoverageConfigInitMkdirFailure(t *testing.T) {
 		t.Fatalf("write blocker: %v", err)
 	}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigInit,
-			OutputMode: arguments.OutputText,
-		},
-		Configuration: configuration.Configuration{
-			Path: filepath.Join(blocker, "config.json"),
+		Command: resources.CommandConfigInit,
+		ConfigInit: &resources.ConfigInitPlan{
+			Path:    filepath.Join(blocker, "config.json"),
+			Content: []byte("{}\n"),
 		},
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
@@ -103,18 +50,18 @@ func TestCoverageConfigInitMkdirFailure(t *testing.T) {
 	}
 }
 
-func TestCoverageConfigInitOpenFailure(t *testing.T) {
+func TestCoverageConfigInitForceRenameFailureOnDirectory(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "existing-directory")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatalf("create directory: %v", err)
 	}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:     arguments.CommandConfigInit,
-			OutputMode:  arguments.OutputText,
-			ConfigForce: true,
+		Command: resources.CommandConfigInit,
+		ConfigInit: &resources.ConfigInitPlan{
+			Path:    directory,
+			Force:   true,
+			Content: []byte("{}\n"),
 		},
-		Configuration: configuration.Configuration{Path: directory},
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitUsage {
@@ -128,88 +75,43 @@ func TestCoverageConfigInitOpenFailure(t *testing.T) {
 	}
 }
 
-func TestCoverageConfigInitWriteFailure(t *testing.T) {
+func TestCoverageConfigInitExclusiveOpenFailure(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		t.Skip("uses the Linux /dev/full device")
-	}
-	if _, err := os.Stat("/dev/full"); err != nil {
-		t.Skip("/dev/full is unavailable")
+		t.Skip("uses Linux /proc read-only path")
 	}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:     arguments.CommandConfigInit,
-			OutputMode:  arguments.OutputText,
-			ConfigForce: true,
-		},
-		Configuration: configuration.Configuration{Path: "/dev/full"},
-	}
-	result, exitCode, _, stderr := executeBundle(t, bundle)
-	if exitCode != ExitUsage {
-		t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
-	}
-	if result.Error == nil || result.Error.Category != "usage" {
-		t.Fatalf("result error = %+v", result.Error)
-	}
-	if !strings.Contains(result.Error.Message, "write configuration") {
-		t.Fatalf("message = %q", result.Error.Message)
-	}
-}
-
-func TestCoverageConfigPathDefault(t *testing.T) {
-	root := t.TempDir()
-	covExecutorSetConfigEnvironment(t, root)
-	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigPath,
-			OutputMode: arguments.OutputText,
-		},
-	}
-	result, exitCode, stdout, stderr := executeBundle(t, bundle)
-	if exitCode != ExitSuccess {
-		t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
-	}
-	data, ok := result.Data.(configPathData)
-	if !ok || !filepath.IsAbs(data.Path) {
-		t.Fatalf("config path data = %+v", result.Data)
-	}
-	if strings.TrimSpace(stdout) != data.Path {
-		t.Fatalf("stdout = %q, path = %q", stdout, data.Path)
-	}
-}
-
-func TestCoverageConfigPathDefaultFailure(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", "relative-path-is-ignored")
-	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "")
-	t.Setenv("LOCALAPPDATA", "")
-	t.Setenv("APPDATA", "")
-	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigPath,
-			OutputMode: arguments.OutputText,
+		Command: resources.CommandConfigInit,
+		ConfigInit: &resources.ConfigInitPlan{
+			Path:    "/proc/self/nonexistent-lgc-config.json",
+			Force:   false,
+			Content: []byte("{}\n"),
 		},
 	}
 	result, exitCode, _, _ := executeBundle(t, bundle)
 	if exitCode != ExitUsage {
-		t.Fatalf("exit = %d, want %d", exitCode, ExitUsage)
+		t.Fatalf("exit = %d, want usage", exitCode)
 	}
 	if result.Error == nil || result.Error.Category != "usage" {
 		t.Fatalf("result error = %+v", result.Error)
 	}
 }
 
-func TestCoverageConfigShowEncodeFailure(t *testing.T) {
+func TestCoverageConfigPathIncompletePlan(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigShow,
-			OutputMode: arguments.OutputText,
-		},
-		Configuration: configuration.Configuration{
-			Plugins: configuration.PluginSelection{Captcha: "x"},
-			PluginConfig: map[string]port.ProviderConfig{
-				"broken": {"value": json.RawMessage("{")},
-			},
-		},
+		Command: resources.CommandConfigPath,
+	}
+	result, exitCode, _, _ := executeBundle(t, bundle)
+	if exitCode != ExitInternal {
+		t.Fatalf("exit = %d, want %d", exitCode, ExitInternal)
+	}
+	if result.Error == nil || result.Error.Category != "internal" {
+		t.Fatalf("result error = %+v", result.Error)
+	}
+}
+
+func TestCoverageConfigShowIncompletePlan(t *testing.T) {
+	bundle := &resources.ExecutionResources{
+		Command: resources.CommandConfigShow,
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitInternal {
@@ -218,24 +120,14 @@ func TestCoverageConfigShowEncodeFailure(t *testing.T) {
 	if result.Error == nil || result.Error.Category != "internal" {
 		t.Fatalf("result error = %+v", result.Error)
 	}
-	if data, ok := result.Data.(json.RawMessage); ok && data != nil {
-		t.Fatalf("data = %s", data)
-	}
 }
 
 func TestCoverageConfigShowJSONMode(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigShow,
-			OutputMode: arguments.OutputJSON,
-		},
-		Configuration: configuration.Configuration{
-			Profile:        "default",
-			BaseURL:        "https://example.invalid",
-			RequestTimeout: 1_000_000_000,
-			JudgeTimeout:   2_000_000_000,
-			PollInterval:   1_000_000_000,
-			CaptchaRetries: 1,
+		Command:    resources.CommandConfigShow,
+		OutputJSON: true,
+		ConfigShow: &resources.ConfigShowPlan{
+			Content: []byte(`{"profile":"default","base_url":"https://example.invalid"}`),
 		},
 	}
 	_, exitCode, stdout, stderr := executeBundle(t, bundle)
@@ -250,12 +142,12 @@ func TestCoverageConfigShowJSONMode(t *testing.T) {
 	}
 }
 
-func TestCoverageHelpSpecificTopic(t *testing.T) {
+func TestCoverageHelpSpecificTopicAndIncomplete(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandHelp,
-			OutputMode: arguments.OutputText,
-			HelpTopic:  arguments.CommandSubmit,
+		Command: resources.CommandHelp,
+		Help: &resources.HelpPlan{
+			Topic: "submit",
+			Text:  "Usage: lgc submit [options] <problem-id>\n",
 		},
 	}
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
@@ -269,13 +161,21 @@ func TestCoverageHelpSpecificTopic(t *testing.T) {
 	if !strings.Contains(stdout, "Usage: lgc submit") {
 		t.Fatalf("stdout = %q", stdout)
 	}
+
+	_, exitCode, _, _ = executeBundle(t, &resources.ExecutionResources{
+		Command: resources.CommandHelp,
+	})
+	if exitCode != ExitInternal {
+		t.Fatalf("missing help plan exit = %d, want internal", exitCode)
+	}
 }
 
 func TestCoverageHelpJSONMode(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandHelp,
-			OutputMode: arguments.OutputJSON,
+		Command:    resources.CommandHelp,
+		OutputJSON: true,
+		Help: &resources.HelpPlan{
+			Text: "Usage: lgc <command>\n",
 		},
 	}
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
@@ -317,13 +217,12 @@ func TestCoverageProblemFullText(t *testing.T) {
 		},
 	}}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandProblem,
-			OutputMode: arguments.OutputText,
-			ProblemID:  "P1000",
+		Command: resources.CommandProblem,
+		Profile: "default",
+		Problem: &resources.ProblemPlan{
+			ProblemID: "P1000",
+			Loader:    loader,
 		},
-		Configuration: configuration.Configuration{Profile: "default"},
-		ProblemLoader: loader,
 	}
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSuccess {
@@ -352,16 +251,15 @@ func TestCoverageProblemFullText(t *testing.T) {
 	}
 }
 
-func TestCoverageProblemRawTextModeUsesJSON(t *testing.T) {
+func TestCoverageProblemJSONOutput(t *testing.T) {
 	loader := &covExecutorLoader{problem: domain.Problem{ID: "P1000"}}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandProblem,
-			OutputMode: arguments.OutputText,
-			ProblemID:  "P1000",
-			RawProblem: true,
+		Command:    resources.CommandProblem,
+		OutputJSON: true,
+		Problem: &resources.ProblemPlan{
+			ProblemID: "P1000",
+			Loader:    loader,
 		},
-		ProblemLoader: loader,
 	}
 	_, exitCode, stdout, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSuccess {
@@ -381,12 +279,11 @@ func TestCoverageProblemLoaderError(t *testing.T) {
 		err: domain.Wrap(domain.ErrMalformedUpstream, "load problem", nil),
 	}
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandProblem,
-			OutputMode: arguments.OutputText,
-			ProblemID:  "P1000",
+		Command: resources.CommandProblem,
+		Problem: &resources.ProblemPlan{
+			ProblemID: "P1000",
+			Loader:    loader,
 		},
-		ProblemLoader: loader,
 	}
 	result, exitCode, _, _ := executeBundle(t, bundle)
 	if exitCode != ExitSubmission {
@@ -399,11 +296,7 @@ func TestCoverageProblemLoaderError(t *testing.T) {
 
 func TestCoverageProblemMissingLoader(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandProblem,
-			OutputMode: arguments.OutputText,
-			ProblemID:  "P1000",
-		},
+		Command: resources.CommandProblem,
 	}
 	result, exitCode, _, _ := executeBundle(t, bundle)
 	if exitCode != ExitInternal {

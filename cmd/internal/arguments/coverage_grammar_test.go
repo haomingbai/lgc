@@ -214,3 +214,38 @@ func TestCoverageInternalCommandFlagValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestHasJSONFlag(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+		want bool
+	}{
+		{"empty", nil, false},
+		{"plain command", []string{"login"}, false},
+		{"long json", []string{"--json", "unknown"}, true},
+		{"long json true", []string{"--json=true", "unknown"}, true},
+		{"long json false", []string{"--json=false", "unknown"}, false},
+		{"long json invalid bool", []string{"--json=maybe", "unknown"}, false},
+		{"long raw", []string{"problem", "--raw"}, true},
+		{"short j", []string{"-j", "unknown"}, true},
+		{"short j false", []string{"-j=false", "unknown"}, false},
+		{"short r", []string{"problem", "-r"}, true},
+		{"bundled jr", []string{"problem", "-jr"}, true},
+		{"bundled oj", []string{"submit", "-oj"}, true},
+		{"stops at double dash", []string{"submit", "--", "--json"}, false},
+		{"skips long option value", []string{"submit", "--code", "--json"}, false},
+		{"skips long equals value", []string{"submit", "--code=--json"}, false},
+		{"skips short option value", []string{"problem", "-p", "-j"}, false},
+		{"skips attached short value", []string{"problem", "-pjson"}, false},
+		{"unknown shorthand", []string{"problem", "-z"}, false},
+		{"single dash long option", []string{"problem", "-json", "P1001"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HasJSONFlag(tc.argv); got != tc.want {
+				t.Fatalf("HasJSONFlag(%q) = %v, want %v", tc.argv, got, tc.want)
+			}
+		})
+	}
+}

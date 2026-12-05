@@ -174,6 +174,8 @@ func TestCoverageProblemIdentifierRules(t *testing.T) {
 		{"symbol problem command", []string{"problem", "P@1001"}, "invalid character"},
 		{"symbol submit", []string{"submit", "P1!", "--code", "main"}, "invalid character"},
 		{"internal space via flag", []string{"problem", "--problem", "P 1"}, "invalid character"},
+		{"dot problem ID", []string{"problem", "."}, "path traversal"},
+		{"dotdot problem ID", []string{"submit", "..", "--code", "main"}, "path traversal"},
 		{"two positional", []string{"problem", "P1", "P2"}, "accepts one positional problem ID"},
 		{"two positional submit", []string{"submit", "P1", "P2", "--code", "main"}, "accepts one positional problem ID"},
 		{"positional and flag", []string{"problem", "P1", "--problem", "P2"}, "given both positionally"},

@@ -11,129 +11,36 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
-	"github.com/haomingbai/lgc/cmd/internal/configuration"
 	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/domain"
-	"github.com/haomingbai/lgc/lib/judge"
 	"github.com/haomingbai/lgc/lib/session"
-	"github.com/haomingbai/lgc/lib/submission"
 )
-
-// loginData is the safe result of a successful login.
-type loginData struct {
-	Account string `json:"account"`
-	Profile string `json:"profile"`
-	Locked  bool   `json:"locked,omitempty"`
-}
-
-// logoutData is the safe result of deleting a saved session snapshot.
-type logoutData struct {
-	Profile string `json:"profile"`
-	Deleted bool   `json:"deleted"`
-}
-
-// submitData is the safe result of a submission and optional observation.
-type submitData struct {
-	ProblemID         string `json:"problem_id"`
-	RID               string `json:"rid,omitempty"`
-	SubmitAccepted    bool   `json:"submit_accepted"`
-	LanguageID        int    `json:"language_id,omitempty"`
-	O2Requested       bool   `json:"o2_requested"`
-	O2Effective       bool   `json:"o2_effective"`
-	Status            int    `json:"status"`
-	Verdict           string `json:"verdict,omitempty"`
-	Terminal          bool   `json:"terminal"`
-	Waiting           bool   `json:"waiting,omitempty"`
-	CompileSuccess    bool   `json:"compile_success,omitempty"`
-	Score             int    `json:"score,omitempty"`
-	TimeMS            int    `json:"time_ms,omitempty"`
-	MemoryKB          int    `json:"memory_kb,omitempty"`
-	FinishedCaseCount int    `json:"finished_case_count,omitempty"`
-}
-
-// problemContentData is the safe problem statement representation.
-type problemContentData struct {
-	Background   string `json:"background,omitempty"`
-	Description  string `json:"description,omitempty"`
-	InputFormat  string `json:"input_format,omitempty"`
-	OutputFormat string `json:"output_format,omitempty"`
-	Hint         string `json:"hint,omitempty"`
-}
-
-// problemSampleData is one problem sample pair.
-type problemSampleData struct {
-	Input  string `json:"input"`
-	Output string `json:"output"`
-}
-
-// problemLimitsData contains the per-test time and memory bounds.
-type problemLimitsData struct {
-	TimeMS   []int `json:"time_ms,omitempty"`
-	MemoryKB []int `json:"memory_kb,omitempty"`
-}
-
-// problemData is the safe problem result representation.
-type problemData struct {
-	ID              string              `json:"id"`
-	Name            string              `json:"name,omitempty"`
-	Difficulty      int                 `json:"difficulty,omitempty"`
-	Tags            []int               `json:"tags,omitempty"`
-	Content         *problemContentData `json:"content,omitempty"`
-	Samples         []problemSampleData `json:"samples,omitempty"`
-	Limits          *problemLimitsData  `json:"limits,omitempty"`
-	AcceptLanguages []int               `json:"accept_languages,omitempty"`
-	TotalSubmit     int                 `json:"total_submit,omitempty"`
-	TotalAccepted   int                 `json:"total_accepted,omitempty"`
-}
-
-// configInitData is the result of writing the default configuration.
-type configInitData struct {
-	Path    string `json:"path"`
-	Created bool   `json:"created"`
-}
-
-// configPathData is the resolved configuration path.
-type configPathData struct {
-	Path string `json:"path"`
-}
-
-// helpData is the help text result.
-type helpData struct {
-	Topic string `json:"topic,omitempty"`
-	Text  string `json:"text"`
-}
-
-// versionData is the version result.
-type versionData struct {
-	Version string `json:"version"`
-}
 
 func (e *Executor) run(
 	ctx context.Context,
 	bundle *resources.ExecutionResources,
 ) (any, error) {
-	switch bundle.Invocation.Command {
-	case arguments.CommandLogin:
+	switch bundle.Command {
+	case resources.CommandLogin:
 		return e.login(ctx, bundle)
-	case arguments.CommandLogout:
+	case resources.CommandLogout:
 		return e.logout(ctx, bundle)
-	case arguments.CommandSubmit:
+	case resources.CommandSubmit:
 		return e.submit(ctx, bundle)
-	case arguments.CommandProblem:
+	case resources.CommandProblem:
 		return e.problem(ctx, bundle)
-	case arguments.CommandConfigInit:
+	case resources.CommandConfigInit:
 		return e.configInit(bundle)
-	case arguments.CommandConfigShow:
+	case resources.CommandConfigShow:
 		return e.configShow(bundle)
-	case arguments.CommandConfigPath:
+	case resources.CommandConfigPath:
 		return e.configPath(bundle)
-	case arguments.CommandHelp:
+	case resources.CommandHelp:
 		return e.help(bundle)
-	case arguments.CommandVersion:
+	case resources.CommandVersion:
 		return e.version(), nil
 	default:
-		return nil, internalError("unsupported command %q", bundle.Invocation.Command)
+		return nil, internalError("unsupported command %q", bundle.Command)
 	}
 }
 
@@ -141,47 +48,44 @@ func (e *Executor) login(
 	ctx context.Context,
 	bundle *resources.ExecutionResources,
 ) (any, error) {
-	invocation := bundle.Invocation
-	account := invocation.Account
-	if !invocation.AccountSet {
-		account = bundle.Configuration.Account
+	plan := bundle.Login
+	if plan == nil {
+		return nil, internalError("login resources are incomplete")
 	}
-	account = strings.TrimSpace(account)
+	account := strings.TrimSpace(plan.Account)
 	if account == "" {
 		return nil, usageError(
 			"login requires an account: pass --account or set account in the configuration",
 		)
 	}
-	if bundle.LuoguSession == nil || bundle.SessionStore == nil {
+	if plan.Session == nil || plan.SessionStore == nil {
 		return nil, internalError("login resources are incomplete")
 	}
 
-	profile := bundle.Configuration.Profile
-
-	password, err := e.readPassword(invocation)
+	password, err := e.readPassword(plan)
 	if err != nil {
 		return nil, err
 	}
 	e.progress("logging in as %s", account)
 
 	credentials := session.Credentials{Account: account, Password: password}
-	err = bundle.LuoguSession.Login(ctx, credentials)
+	err = plan.Session.Login(ctx, credentials)
 	credentials.Password = ""
 	password = ""
 	if err != nil {
 		return nil, err
 	}
 
-	envelope, err := session.EncodeSessionSnapshot(bundle.LuoguSession.Snapshot())
+	envelope, err := session.EncodeSessionSnapshot(plan.Session.Snapshot())
 	if err != nil {
 		return nil, internalError("encode session snapshot: %v", err)
 	}
-	if err := bundle.SessionStore.Save(ctx, profile, envelope); err != nil {
+	if err := plan.SessionStore.Save(ctx, bundle.Profile, envelope); err != nil {
 		return nil, domain.Wrap(domain.ErrPlugin, "save session snapshot", err)
 	}
 
-	data := loginData{Account: account, Profile: profile}
-	if user, ok := bundle.LuoguSession.User(); ok {
+	data := loginData{Account: account, Profile: bundle.Profile}
+	if user, ok := plan.Session.User(); ok {
 		if user.Account != "" {
 			data.Account = user.Account
 		}
@@ -194,252 +98,136 @@ func (e *Executor) logout(
 	ctx context.Context,
 	bundle *resources.ExecutionResources,
 ) (any, error) {
-	if bundle.SessionStore == nil {
+	if bundle.Logout == nil || bundle.Logout.SessionStore == nil {
 		return nil, internalError("logout resources are incomplete")
 	}
-	profile := bundle.Configuration.Profile
-	if err := bundle.SessionStore.Delete(ctx, profile); err != nil {
+	if err := bundle.Logout.SessionStore.Delete(ctx, bundle.Profile); err != nil {
 		return nil, domain.Wrap(domain.ErrPlugin, "delete session snapshot", err)
 	}
-	return logoutData{Profile: profile, Deleted: true}, nil
-}
-
-func (e *Executor) submit(
-	ctx context.Context,
-	bundle *resources.ExecutionResources,
-) (any, error) {
-	invocation := bundle.Invocation
-	if bundle.SubmissionBuilder == nil ||
-		bundle.SubmissionExecutor == nil ||
-		bundle.LuoguSession == nil {
-		return nil, internalError("submit resources are incomplete")
-	}
-
-	language := invocation.Language
-	if !invocation.LanguageSet {
-		language = bundle.Configuration.DefaultLanguage
-	}
-	built, err := bundle.SubmissionBuilder.Build(submission.SubmissionInput{
-		Problem:           domain.Problem{ID: invocation.ProblemID},
-		RequestedLanguage: language,
-		Code:              bundle.SourceText,
-		RequestO2:         invocation.RequestO2,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	e.progress("submitting %s", invocation.ProblemID)
-	receipt, executeErr := bundle.SubmissionExecutor.Execute(
-		ctx,
-		bundle.LuoguSession,
-		built,
-	)
-	if executeErr != nil {
-		// Cookies may rotate during the exchange even when it fails.
-		e.saveSession(ctx, bundle)
-		return nil, executeErr
-	}
-
-	data := submitData{
-		ProblemID:      invocation.ProblemID,
-		RID:            receipt.RID,
-		SubmitAccepted: true,
-		LanguageID:     int(built.LanguageID),
-		O2Requested:    invocation.RequestO2,
-	}
-
-	wait := true
-	if invocation.WaitSet {
-		wait = invocation.Wait
-	}
-	if !wait || bundle.JudgeObserver == nil {
-		data.Waiting = bundle.JudgeObserver != nil
-		e.saveSession(ctx, bundle)
-		return data, nil
-	}
-
-	e.progress("waiting for judge result")
-	record, observeErr := bundle.JudgeObserver.Observe(ctx, receipt.RID)
-	applyRecord(&data, record)
-	e.saveSession(ctx, bundle)
-	if observeErr != nil {
-		// A judge timeout is a partial success: the RID is still reported.
-		return data, observeErr
-	}
-	return data, nil
-}
-
-func applyRecord(data *submitData, record judge.JudgeRecord) {
-	if record.RID != "" && data.RID == "" {
-		data.RID = record.RID
-	}
-	if record.LanguageID != 0 {
-		data.LanguageID = int(record.LanguageID)
-	}
-	data.O2Effective = record.EnableO2
-	data.Status = record.Status.ID
-	data.Verdict = record.Status.Name
-	if data.Verdict == "" {
-		data.Verdict = record.Status.Short
-	}
-	data.Terminal = record.Status.Terminal
-	data.CompileSuccess = record.Compile.Success
-	data.Score = record.Judge.Score
-	data.TimeMS = record.Judge.Time
-	data.MemoryKB = record.Judge.Memory
-	data.FinishedCaseCount = record.Judge.FinishedCaseCount
-}
-
-func (e *Executor) saveSession(
-	ctx context.Context,
-	bundle *resources.ExecutionResources,
-) {
-	if bundle.LuoguSession == nil || bundle.SessionStore == nil {
-		return
-	}
-	envelope, err := session.EncodeSessionSnapshot(bundle.LuoguSession.Snapshot())
-	if err != nil {
-		e.warning("could not encode the session snapshot: %v", err)
-		return
-	}
-	if err := bundle.SessionStore.Save(
-		ctx,
-		bundle.Configuration.Profile,
-		envelope,
-	); err != nil {
-		e.warning("could not save the session snapshot: %v", err)
-	}
+	return logoutData{Profile: bundle.Profile, Deleted: true}, nil
 }
 
 func (e *Executor) problem(
 	ctx context.Context,
 	bundle *resources.ExecutionResources,
 ) (any, error) {
-	if bundle.ProblemLoader == nil {
+	plan := bundle.Problem
+	if plan == nil || plan.Loader == nil {
 		return nil, internalError("problem resources are incomplete")
 	}
-	e.progress("fetching problem %s", bundle.Invocation.ProblemID)
-	loaded, err := bundle.ProblemLoader.Load(ctx, bundle.Invocation.ProblemID)
+	e.progress("fetching problem %s", plan.ProblemID)
+	loaded, err := plan.Loader.Load(ctx, plan.ProblemID)
 	if err != nil {
 		return nil, err
 	}
 	return problemDataFrom(loaded), nil
 }
 
-func problemDataFrom(value domain.Problem) problemData {
-	data := problemData{
-		ID:            value.ID,
-		Name:          value.Name,
-		Difficulty:    value.Difficulty,
-		Tags:          append([]int(nil), value.Tags...),
-		TotalSubmit:   value.TotalSubmit,
-		TotalAccepted: value.TotalAccepted,
-	}
-	if value.Content != nil {
-		data.Content = &problemContentData{
-			Background:   value.Content.Background,
-			Description:  value.Content.Description,
-			InputFormat:  value.Content.InputFormat,
-			OutputFormat: value.Content.OutputFormat,
-			Hint:         value.Content.Hint,
-		}
-	}
-	for _, sample := range value.Samples {
-		data.Samples = append(data.Samples, problemSampleData{
-			Input:  sample.Input,
-			Output: sample.Output,
-		})
-	}
-	if len(value.Limits.TimeMS) > 0 || len(value.Limits.MemoryKB) > 0 {
-		data.Limits = &problemLimitsData{
-			TimeMS:   append([]int(nil), value.Limits.TimeMS...),
-			MemoryKB: append([]int(nil), value.Limits.MemoryKB...),
-		}
-	}
-	for _, languageID := range value.AcceptLanguages {
-		data.AcceptLanguages = append(data.AcceptLanguages, int(languageID))
-	}
-	return data
-}
-
 func (e *Executor) configInit(
 	bundle *resources.ExecutionResources,
 ) (any, error) {
-	path := bundle.Configuration.Path
-	if path == "" {
-		resolved, err := configuration.DefaultPath()
-		if err != nil {
-			return nil, err
-		}
-		path = resolved
+	plan := bundle.ConfigInit
+	if plan == nil || plan.Path == "" {
+		return nil, internalError("config init resources are incomplete")
 	}
-
-	encoded, err := configuration.Encode(configuration.DefaultFile())
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(plan.Path), 0o700); err != nil {
 		return nil, domain.Wrap(domain.ErrUsage, "create configuration directory", err)
 	}
 
-	flags := os.O_WRONLY | os.O_CREATE
-	if bundle.Invocation.ConfigForce {
-		flags |= os.O_TRUNC
+	var err error
+	if plan.Force {
+		err = writeConfigAtomic(plan.Path, plan.Content)
 	} else {
-		flags |= os.O_EXCL
+		err = writeConfigExclusive(plan.Path, plan.Content)
 	}
-	fileHandle, err := os.OpenFile(path, flags, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return configInitData{Path: plan.Path, Created: true}, nil
+}
+
+func writeConfigExclusive(path string, content []byte) error {
+	fileHandle, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return nil, usageError(
+			return usageError(
 				"configuration file already exists: %s (use --force to overwrite)",
 				path,
 			)
 		}
-		return nil, domain.Wrap(domain.ErrUsage, "write configuration", err)
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
 	}
-	if _, err := fileHandle.Write(encoded); err != nil {
+	if _, err := fileHandle.Write(content); err != nil {
 		_ = fileHandle.Close()
-		return nil, domain.Wrap(domain.ErrUsage, "write configuration", err)
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
 	}
 	if err := fileHandle.Close(); err != nil {
-		return nil, domain.Wrap(domain.ErrUsage, "write configuration", err)
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
 	}
-	return configInitData{Path: path, Created: true}, nil
+	return nil
+}
+
+func writeConfigAtomic(path string, content []byte) error {
+	directory := filepath.Dir(path)
+	temporary, err := os.CreateTemp(directory, ".config.tmp-*")
+	if err != nil {
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
+	}
+	temporaryPath := temporary.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(temporaryPath)
+		}
+	}()
+
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
+	}
+	if _, err := temporary.Write(content); err != nil {
+		_ = temporary.Close()
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
+	}
+	if err := os.Rename(temporaryPath, path); err != nil {
+		return domain.Wrap(domain.ErrUsage, "write configuration", err)
+	}
+	committed = true
+	return nil
 }
 
 func (e *Executor) configShow(
 	bundle *resources.ExecutionResources,
 ) (any, error) {
-	encoded, err := configuration.Encode(
-		configuration.EffectiveFile(bundle.Configuration),
-	)
-	if err != nil {
-		return nil, err
+	if bundle.ConfigShow == nil || len(bytes.TrimSpace(bundle.ConfigShow.Content)) == 0 {
+		return nil, internalError("config show resources are incomplete")
 	}
-	return json.RawMessage(bytes.TrimSpace(encoded)), nil
+	return json.RawMessage(bytes.TrimSpace(bundle.ConfigShow.Content)), nil
 }
 
 func (e *Executor) configPath(
 	bundle *resources.ExecutionResources,
 ) (any, error) {
-	path := bundle.Configuration.Path
-	if path == "" {
-		resolved, err := configuration.DefaultPath()
-		if err != nil {
-			return nil, err
-		}
-		path = resolved
+	if bundle.ConfigPath == nil || bundle.ConfigPath.Path == "" {
+		return nil, internalError("config path resources are incomplete")
 	}
-	return configPathData{Path: path}, nil
+	return configPathData{Path: bundle.ConfigPath.Path}, nil
 }
 
 func (e *Executor) help(bundle *resources.ExecutionResources) (any, error) {
-	topic := bundle.Invocation.HelpTopic
+	if bundle.Help == nil {
+		return nil, internalError("help resources are incomplete")
+	}
 	return helpData{
-		Topic: string(topic),
-		Text:  arguments.HelpText(topic),
+		Topic: bundle.Help.Topic,
+		Text:  bundle.Help.Text,
 	}, nil
 }
 

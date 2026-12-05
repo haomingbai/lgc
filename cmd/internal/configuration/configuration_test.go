@@ -7,14 +7,130 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
-	captchamultimodal "github.com/haomingbai/lgc/plugin/captcha/multimodal"
 )
+
+type fakeCatalog struct {
+	providers  map[port.ProviderKind]map[string]bool
+	defaults   map[string]port.ProviderConfig
+	validators map[string]func(port.ProviderConfig) error
+}
+
+func newFakeCatalog() *fakeCatalog {
+	raw := func(value any) json.RawMessage {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			panic(err)
+		}
+		return encoded
+	}
+	return &fakeCatalog{
+		providers: map[port.ProviderKind]map[string]bool{
+			port.ProviderCaptcha: {
+				DefaultCaptchaProviderID: true,
+				CommandCaptchaProviderID: true,
+			},
+			port.ProviderSessionStore: {
+				DefaultSessionStoreProviderID: true,
+			},
+			port.ProviderProblemLoader: {
+				DefaultProblemLoaderProviderID: true,
+			},
+		},
+		defaults: map[string]port.ProviderConfig{
+			DefaultCaptchaProviderID: {
+				"endpoint":              raw("https://api.deepseek.com/chat/completions"),
+				"model":                 raw("deepseek-flash"),
+				"api_key_ref":           raw("env:LGC_CAPTCHA_API_KEY"),
+				"timeout":               raw("60s"),
+				"max_response_bytes":    raw(65536),
+				"max_answer_bytes":      raw(256),
+				"max_output_tokens":     raw(128),
+				"max_transport_retries": raw(1),
+				"disable_thinking":      raw(true),
+			},
+			DefaultSessionStoreProviderID: {
+				"root": raw(""),
+			},
+			DefaultProblemLoaderProviderID: {
+				"max_response_bytes": raw(4194304),
+			},
+		},
+		validators: map[string]func(port.ProviderConfig) error{
+			DefaultCaptchaProviderID: validateFakeMultimodal,
+			CommandCaptchaProviderID: validateFakeCommand,
+		},
+	}
+}
+
+func validateFakeMultimodal(providerConfig port.ProviderConfig) error {
+	if len(providerConfig) == 0 {
+		return errors.New("multimodal config is required")
+	}
+	if _, hasKey := providerConfig["api_key"]; hasKey {
+		var key string
+		if err := json.Unmarshal(providerConfig["api_key"], &key); err != nil || strings.TrimSpace(key) == "" {
+			return errors.New("api_key must be a non-empty string")
+		}
+	} else if _, hasRef := providerConfig["api_key_ref"]; !hasRef {
+		return errors.New("either api_key or api_key_ref is required")
+	}
+	return nil
+}
+
+func validateFakeCommand(providerConfig port.ProviderConfig) error {
+	if len(providerConfig) == 0 {
+		return errors.New("command config is required")
+	}
+	var executable string
+	if err := json.Unmarshal(providerConfig["executable"], &executable); err != nil || strings.TrimSpace(executable) == "" {
+		return errors.New("executable is required")
+	}
+	var args []string
+	if err := json.Unmarshal(providerConfig["args"], &args); err != nil {
+		return errors.New("args must be a string array")
+	}
+	placeholders := 0
+	for _, arg := range args {
+		if arg == "{image}" {
+			placeholders++
+		}
+	}
+	if placeholders != 1 {
+		return errors.New("args must contain exactly one {image} placeholder")
+	}
+	return nil
+}
+
+func (c *fakeCatalog) HasProvider(kind port.ProviderKind, id string) bool {
+	return c.providers[kind][id]
+}
+
+func (c *fakeCatalog) KnownProvider(id string) bool {
+	for _, entries := range c.providers {
+		if entries[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *fakeCatalog) ValidateConfig(id string, providerConfig port.ProviderConfig) error {
+	if validator := c.validators[id]; validator != nil {
+		return validator(providerConfig)
+	}
+	return nil
+}
+
+func (c *fakeCatalog) DefaultConfigs() map[string]port.ProviderConfig {
+	return cloneProviderConfigs(c.defaults)
+}
 
 type isolatedEnvironment struct {
 	configDirectory string
@@ -41,8 +157,6 @@ func isolateEnvironment(t *testing.T) isolatedEnvironment {
 	return environment
 }
 
-// expectedConfigDirectory mirrors the documented per-platform policy so the
-// default-path assertions hold on every platform CI tests.
 func (environment isolatedEnvironment) expectedConfigDirectory() string {
 	switch runtime.GOOS {
 	case "windows":
@@ -87,7 +201,7 @@ func writeConfigurationFile(t *testing.T, content string) string {
 
 func readConfiguration(t *testing.T, invocation arguments.Invocation) (Configuration, error) {
 	t.Helper()
-	return NewReader().Read(context.Background(), invocation)
+	return NewReader(newFakeCatalog()).Read(context.Background(), invocation)
 }
 
 func decodeStringValue(t *testing.T, providerConfig port.ProviderConfig, key string) string {
@@ -133,7 +247,7 @@ func TestReadUsesDefaultsWhenDefaultFileIsMissing(t *testing.T) {
 	if configurationValue.SessionDir != wantSessionDirectory {
 		t.Fatalf("session directory = %q, want %q", configurationValue.SessionDir, wantSessionDirectory)
 	}
-	if configurationValue.Plugins.Captcha != captchamultimodal.ProviderID {
+	if configurationValue.Plugins.Captcha != DefaultCaptchaProviderID {
 		t.Fatalf("captcha provider = %q", configurationValue.Plugins.Captcha)
 	}
 	if configurationValue.Raw == nil {

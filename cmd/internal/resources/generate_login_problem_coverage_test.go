@@ -10,7 +10,6 @@ import (
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/cmd/internal/configuration"
-	"github.com/haomingbai/lgc/lib/config"
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
 )
@@ -140,6 +139,7 @@ func TestCoverageGenerateLoginPaths(t *testing.T) {
 				BaseURL:        "https://example.test",
 				RequestTimeout: 2 * time.Second,
 				SessionDir:     sessionDirectory,
+				Account:        "alice",
 				Plugins: configuration.PluginSelection{
 					Captcha:      "test.captcha",
 					SessionStore: "test.store",
@@ -149,8 +149,11 @@ func TestCoverageGenerateLoginPaths(t *testing.T) {
 		if err != nil {
 			t.Fatalf("login generation failed: %v", err)
 		}
-		if bundle.Captcha == nil || bundle.SessionStore == nil || bundle.LuoguSession == nil {
+		if bundle.Login == nil || bundle.Login.SessionStore == nil || bundle.Login.Session == nil {
 			t.Fatalf("login bundle is incomplete: %+v", bundle)
+		}
+		if bundle.Login.Account != "alice" {
+			t.Fatalf("account = %q, want alice", bundle.Login.Account)
 		}
 		var root string
 		if err := json.Unmarshal(captured["root"], &root); err != nil {
@@ -183,8 +186,7 @@ func TestCoverageGenerateProblemPaths(t *testing.T) {
 		if err != nil {
 			t.Fatalf("anonymous problem generation failed: %v", err)
 		}
-		if bundle.LuoguSession == nil || bundle.ProblemLoader == nil ||
-			bundle.SessionStore != nil {
+		if bundle.Problem == nil || bundle.Problem.Loader == nil || bundle.Problem.ProblemID != "P1001" {
 			t.Fatalf("anonymous problem bundle is incomplete: %+v", bundle)
 		}
 		if err := bundle.Close(); err != nil {
@@ -286,8 +288,7 @@ func TestCoverageGenerateProblemPaths(t *testing.T) {
 		if err != nil {
 			t.Fatalf("restored problem generation failed: %v", err)
 		}
-		if bundle.LuoguSession == nil || bundle.ProblemLoader == nil ||
-			bundle.SessionStore == nil {
+		if bundle.Problem == nil || bundle.Problem.Loader == nil {
 			t.Fatalf("restored problem bundle is incomplete: %+v", bundle)
 		}
 		if err := bundle.Close(); err != nil {
@@ -374,33 +375,37 @@ func TestCoverageGenerateProblemPaths(t *testing.T) {
 	}
 }
 
-func TestCoverageMaxPollDelay(t *testing.T) {
-	if got := maxPollDelay(10 * time.Millisecond); got != 80*time.Millisecond {
-		t.Fatalf("maxPollDelay(10ms) = %v, want 80ms", got)
-	}
-	if got := maxPollDelay(0); got != 0 {
-		t.Fatalf("maxPollDelay(0) = %v, want 0", got)
-	}
-	if got := maxPollDelay(-time.Second); got != -time.Second {
-		t.Fatalf("maxPollDelay(-1s) = %v, want -1s", got)
-	}
-	large := time.Duration(1 << 62)
-	if got := maxPollDelay(large); got != large {
-		t.Fatalf("maxPollDelay(overflow) = %v, want %v", got, large)
-	}
-}
+func TestCoverageGenerateConfigCommandsErrors(t *testing.T) {
+	generator := NewGenerator(NewBundledRegistry2(t))
 
-func TestCoverageRouteOr(t *testing.T) {
-	snapshot := config.RuntimeSnapshot{
-		Routes: map[string]string{"known": "/known", "empty": ""},
+	// Invalid raw JSON causes configuration.Encode to fail in config show.
+	_, err := generator.Generate(
+		context.Background(),
+		arguments.Invocation{Command: arguments.CommandConfigShow},
+		configuration.Configuration{
+			PluginConfig: map[string]port.ProviderConfig{
+				"bad": {"x": json.RawMessage(`{`)},
+			},
+		},
+	)
+	if err == nil {
+		t.Fatal("config show with malformed raw JSON succeeded")
 	}
-	if got := routeOr(snapshot, "known", "/fallback"); got != "/known" {
-		t.Fatalf("known route = %q", got)
+
+	// Missing config environment fails default path resolution for init and path.
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA", "USERPROFILE"} {
+		t.Setenv(name, "")
 	}
-	if got := routeOr(snapshot, "missing", "/fallback"); got != "/fallback" {
-		t.Fatalf("missing route = %q", got)
-	}
-	if got := routeOr(snapshot, "empty", "/fallback"); got != "/fallback" {
-		t.Fatalf("empty route = %q", got)
+	for _, command := range []arguments.Command{
+		arguments.CommandConfigInit,
+		arguments.CommandConfigPath,
+	} {
+		if _, err := generator.Generate(
+			context.Background(),
+			arguments.Invocation{Command: command},
+			configuration.Configuration{},
+		); !errors.Is(err, domain.ErrUsage) {
+			t.Fatalf("%s without path env error = %v, want ErrUsage", command, err)
+		}
 	}
 }

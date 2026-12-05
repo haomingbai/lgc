@@ -3,7 +3,6 @@ package resources
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -13,17 +12,16 @@ import (
 )
 
 func TestCoverageGenerateSubmitRecordUpdate(t *testing.T) {
-	newBundle := func(t *testing.T, updateID string) (*ExecutionResources, *cmdCovUpdateSource) {
+	newBundle := func(t *testing.T, updateID string) *ExecutionResources {
 		t.Helper()
 		registry := NewRegistry()
 		store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
 		cmdCovRegisterStore(t, registry, "test.store", store)
-		server := cmdCovRuntimeServer(t, http.StatusOK, cmdCovFullRoutes)
 		bundle, err := NewGenerator(registry).Generate(
 			context.Background(),
 			cmdCovSubmitInvocation("code"),
 			cmdCovSubmitConfig(
-				server.URL,
+				"https://example.test",
 				t.TempDir(),
 				configuration.PluginSelection{
 					SessionStore: "test.store",
@@ -35,12 +33,12 @@ func TestCoverageGenerateSubmitRecordUpdate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("submit generation with update %q failed: %v", updateID, err)
 		}
-		return bundle, nil
+		return bundle
 	}
 
 	t.Run("unregistered source falls back", func(t *testing.T) {
-		bundle, _ := newBundle(t, "missing.update")
-		if bundle.RecordUpdateSource != nil {
+		bundle := newBundle(t, "missing.update")
+		if bundle.Submit.RecordUpdateSource != nil {
 			t.Fatal("unregistered update source was selected")
 		}
 		if err := bundle.Close(); err != nil {
@@ -64,12 +62,11 @@ func TestCoverageGenerateSubmitRecordUpdate(t *testing.T) {
 		); err != nil {
 			t.Fatalf("register update source: %v", err)
 		}
-		server := cmdCovRuntimeServer(t, http.StatusOK, cmdCovFullRoutes)
 		_, err := NewGenerator(registry).Generate(
 			context.Background(),
 			cmdCovSubmitInvocation("code"),
 			cmdCovSubmitConfig(
-				server.URL,
+				"https://example.test",
 				t.TempDir(),
 				configuration.PluginSelection{
 					SessionStore: "test.store",
@@ -100,12 +97,11 @@ func TestCoverageGenerateSubmitRecordUpdate(t *testing.T) {
 		); err != nil {
 			t.Fatalf("register update source: %v", err)
 		}
-		server := cmdCovRuntimeServer(t, http.StatusOK, cmdCovFullRoutes)
 		bundle, err := NewGenerator(registry).Generate(
 			context.Background(),
 			cmdCovSubmitInvocation("code"),
 			cmdCovSubmitConfig(
-				server.URL,
+				"https://example.test",
 				t.TempDir(),
 				configuration.PluginSelection{
 					SessionStore: "test.store",
@@ -117,7 +113,7 @@ func TestCoverageGenerateSubmitRecordUpdate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("nil update source generation failed: %v", err)
 		}
-		if bundle.RecordUpdateSource != nil {
+		if bundle.Submit.RecordUpdateSource != nil {
 			t.Fatal("nil update source was stored")
 		}
 		if err := bundle.Close(); err != nil {
@@ -142,12 +138,11 @@ func TestCoverageGenerateSubmitRecordUpdate(t *testing.T) {
 		); err != nil {
 			t.Fatalf("register update source: %v", err)
 		}
-		server := cmdCovRuntimeServer(t, http.StatusOK, cmdCovFullRoutes)
 		bundle, err := NewGenerator(registry).Generate(
 			context.Background(),
 			cmdCovSubmitInvocation("code"),
 			cmdCovSubmitConfig(
-				server.URL,
+				"https://example.test",
 				t.TempDir(),
 				configuration.PluginSelection{
 					SessionStore: "test.store",
@@ -159,8 +154,8 @@ func TestCoverageGenerateSubmitRecordUpdate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("selected update source generation failed: %v", err)
 		}
-		if bundle.RecordUpdateSource != update {
-			t.Fatalf("update source = %v, want the registered fake", bundle.RecordUpdateSource)
+		if bundle.Submit.RecordUpdateSource != update {
+			t.Fatalf("update source = %v, want the registered fake", bundle.Submit.RecordUpdateSource)
 		}
 		if err := bundle.Close(); err != nil {
 			t.Fatalf("close failed: %v", err)

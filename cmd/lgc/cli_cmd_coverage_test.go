@@ -13,7 +13,7 @@ import (
 
 func cmdCovWriteConfig(t *testing.T) string {
 	t.Helper()
-	file := configuration.DefaultFile()
+	file := defaultTestFile(t)
 	file.BaseURL = "https://example.test"
 	file.SessionDir = t.TempDir()
 	file.PollInterval = "10ms"
@@ -27,6 +27,18 @@ func cmdCovWriteConfig(t *testing.T) string {
 		t.Fatalf("write configuration: %v", err)
 	}
 	return path
+}
+
+func decodeJSONErrorEnvelope(t *testing.T, stdout string) executor.Result {
+	t.Helper()
+	var result executor.Result
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("decode JSON error envelope: %v (stdout=%q)", err, stdout)
+	}
+	if result.SchemaVersion != 1 || result.OK || result.Error == nil {
+		t.Fatalf("unexpected error envelope: %+v", result)
+	}
+	return result
 }
 
 func TestCoverageRunWithStreamsUsageErrors(t *testing.T) {
@@ -55,6 +67,70 @@ func TestCoverageRunWithStreamsUsageErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCoverageRunWithStreamsJSONErrorEnvelopes(t *testing.T) {
+	t.Run("argument error with --json", func(t *testing.T) {
+		code, stdout, stderr := runCLI(t, nil, "--json", "bogus")
+		if code != int(executor.ExitUsage) {
+			t.Fatalf("exit = %d, want %d; stderr = %s", code, executor.ExitUsage, stderr)
+		}
+		if stderr != "" {
+			t.Fatalf("stderr = %q, want empty in JSON mode", stderr)
+		}
+		result := decodeJSONErrorEnvelope(t, stdout)
+		if result.Error.Category != "usage" || !strings.Contains(result.Error.Message, "unknown command") {
+			t.Fatalf("error envelope = %+v", result)
+		}
+	})
+
+	t.Run("configuration error with --json", func(t *testing.T) {
+		file := defaultTestFile(t)
+		file.BaseURL = "https://example.test"
+		file.SessionDir = t.TempDir()
+		file.Plugins.SessionStore = "ghost.provider"
+		encoded, err := configuration.Encode(file)
+		if err != nil {
+			t.Fatalf("encode configuration: %v", err)
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, encoded, 0o600); err != nil {
+			t.Fatalf("write configuration: %v", err)
+		}
+
+		code, stdout, stderr := runCLI(t, nil, "logout", "--config", path, "--json")
+		if code != int(executor.ExitUsage) {
+			t.Fatalf("exit = %d, want 2; stderr = %s", code, stderr)
+		}
+		if stderr != "" {
+			t.Fatalf("stderr = %q, want empty in JSON mode", stderr)
+		}
+		result := decodeJSONErrorEnvelope(t, stdout)
+		if result.Command != "logout" || result.Error.Category != "usage" ||
+			!strings.Contains(result.Error.Message, "unknown provider") {
+			t.Fatalf("error envelope = %+v", result)
+		}
+	})
+
+	t.Run("unauthenticated submit with --json", func(t *testing.T) {
+		configPath := cmdCovWriteConfig(t)
+		code, stdout, stderr := runCLI(
+			t, nil,
+			"submit", "P1001", "--config", configPath,
+			"--code", "int main() {}", "--json",
+		)
+		if code != int(executor.ExitAuthentication) {
+			t.Fatalf("exit = %d, want 3; stderr = %s", code, stderr)
+		}
+		if stderr != "" {
+			t.Fatalf("stderr = %q, want empty in JSON mode", stderr)
+		}
+		result := decodeJSONErrorEnvelope(t, stdout)
+		if result.Command != "submit" || result.Error.Category != "unauthenticated" ||
+			!strings.Contains(result.Error.Message, "no saved session") {
+			t.Fatalf("error envelope = %+v", result)
+		}
+	})
 }
 
 func TestCoverageRunWithStreamsConfigurationErrors(t *testing.T) {
@@ -107,41 +183,15 @@ func TestCoverageRunWithStreamsConfigurationErrors(t *testing.T) {
 			t.Fatalf("stderr = %q", stderr)
 		}
 	})
-
-	t.Run("unknown provider selection", func(t *testing.T) {
-		file := configuration.DefaultFile()
-		file.BaseURL = "https://example.test"
-		file.SessionDir = t.TempDir()
-		file.Plugins.SessionStore = "ghost.provider"
-		encoded, err := configuration.Encode(file)
-		if err != nil {
-			t.Fatalf("encode configuration: %v", err)
-		}
-		path := filepath.Join(t.TempDir(), "config.json")
-		if err := os.WriteFile(path, encoded, 0o600); err != nil {
-			t.Fatalf("write configuration: %v", err)
-		}
-
-		code, stdout, stderr := runCLI(t, nil, "logout", "--config", path, "--json")
-		if code != int(executor.ExitUsage) {
-			t.Fatalf("exit = %d, want 2; stderr = %s", code, stderr)
-		}
-		if stdout != "" {
-			t.Fatalf("stdout = %q, want empty", stdout)
-		}
-		if !strings.Contains(stderr, "unknown provider") {
-			t.Fatalf("stderr = %q", stderr)
-		}
-	})
 }
 
 func TestCoverageRunWithStreamsGenerateErrors(t *testing.T) {
-	t.Run("submit without a saved session", func(t *testing.T) {
+	t.Run("submit without a saved session text mode", func(t *testing.T) {
 		configPath := cmdCovWriteConfig(t)
 		code, stdout, stderr := runCLI(
 			t, nil,
 			"submit", "P1001", "--config", configPath,
-			"--code", "int main() {}", "--json",
+			"--code", "int main() {}",
 		)
 		if code != int(executor.ExitAuthentication) {
 			t.Fatalf("exit = %d, want 3; stderr = %s", code, stderr)

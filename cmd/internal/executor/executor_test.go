@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/haomingbai/lgc/cmd/internal/arguments"
-	"github.com/haomingbai/lgc/cmd/internal/configuration"
 	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/domain"
 )
@@ -30,9 +28,9 @@ func executeBundle(
 
 func TestExecuteHelpWritesUsage(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandHelp,
-			OutputMode: arguments.OutputText,
+		Command: resources.CommandHelp,
+		Help: &resources.HelpPlan{
+			Text: "lgc - a command-line client for Luogu\n\nUsage:\n  lgc <command> [options]\n",
 		},
 	}
 	result, exitCode, stdout, stderr := executeBundle(t, bundle)
@@ -49,10 +47,8 @@ func TestExecuteHelpWritesUsage(t *testing.T) {
 
 func TestExecuteVersionJSON(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandVersion,
-			OutputMode: arguments.OutputJSON,
-		},
+		Command:    resources.CommandVersion,
+		OutputJSON: true,
 	}
 	_, exitCode, stdout, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSuccess {
@@ -76,11 +72,8 @@ func TestExecuteVersionJSON(t *testing.T) {
 
 func TestExecuteConfigPath(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigPath,
-			OutputMode: arguments.OutputText,
-		},
-		Configuration: configuration.Configuration{Path: "/tmp/lgc/config.json"},
+		Command:    resources.CommandConfigPath,
+		ConfigPath: &resources.ConfigPathPlan{Path: "/tmp/lgc/config.json"},
 	}
 	_, exitCode, stdout, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSuccess {
@@ -93,12 +86,13 @@ func TestExecuteConfigPath(t *testing.T) {
 
 func TestExecuteConfigInit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "config.json")
+	content := []byte("{\n  \"profile\": \"default\"\n}\n")
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigInit,
-			OutputMode: arguments.OutputText,
+		Command: resources.CommandConfigInit,
+		ConfigInit: &resources.ConfigInitPlan{
+			Path:    path,
+			Content: content,
 		},
-		Configuration: configuration.Configuration{Path: path},
 	}
 	_, exitCode, stdout, stderr := executeBundle(t, bundle)
 	if exitCode != ExitSuccess {
@@ -117,11 +111,11 @@ func TestExecuteConfigInit(t *testing.T) {
 
 	// A second init without --force must fail with a usage category.
 	bundle = &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigInit,
-			OutputMode: arguments.OutputText,
+		Command: resources.CommandConfigInit,
+		ConfigInit: &resources.ConfigInitPlan{
+			Path:    path,
+			Content: content,
 		},
-		Configuration: configuration.Configuration{Path: path},
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitUsage {
@@ -131,30 +125,40 @@ func TestExecuteConfigInit(t *testing.T) {
 		t.Fatalf("second init result = %+v", result)
 	}
 
-	// --force overwrites the existing file.
+	// --force atomically overwrites the existing file with 0o600 permissions.
+	updated := []byte("{\n  \"profile\": \"updated\"\n}\n")
 	bundle = &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:     arguments.CommandConfigInit,
-			OutputMode:  arguments.OutputText,
-			ConfigForce: true,
+		Command: resources.CommandConfigInit,
+		ConfigInit: &resources.ConfigInitPlan{
+			Path:    path,
+			Force:   true,
+			Content: updated,
 		},
-		Configuration: configuration.Configuration{Path: path},
 	}
 	if _, exitCode, _, stderr := executeBundle(t, bundle); exitCode != ExitSuccess {
 		t.Fatalf("forced init exit = %d, stderr = %s", exitCode, stderr)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read overwritten config: %v", err)
+	}
+	if !bytes.Equal(got, updated) {
+		t.Fatalf("overwritten content = %q, want %q", got, updated)
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat overwritten configuration: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("overwritten configuration mode = %o, want 600", info.Mode().Perm())
 	}
 }
 
 func TestExecuteConfigShow(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandConfigShow,
-			OutputMode: arguments.OutputText,
-		},
-		Configuration: configuration.Configuration{
-			Profile: "default",
-			BaseURL: "https://www.luogu.com.cn",
-			Plugins: configuration.PluginSelection{Captcha: "lgc.captcha.multimodal"},
+		Command: resources.CommandConfigShow,
+		ConfigShow: &resources.ConfigShowPlan{
+			Content: []byte("{\n  \"profile\": \"default\"\n}\n"),
 		},
 	}
 	_, exitCode, stdout, stderr := executeBundle(t, bundle)
@@ -168,10 +172,8 @@ func TestExecuteConfigShow(t *testing.T) {
 
 func TestExecuteLoginRequiresAccount(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.CommandLogin,
-			OutputMode: arguments.OutputText,
-		},
+		Command: resources.CommandLogin,
+		Login:   &resources.LoginPlan{},
 	}
 	result, exitCode, _, stderr := executeBundle(t, bundle)
 	if exitCode != ExitUsage {
@@ -187,10 +189,7 @@ func TestExecuteLoginRequiresAccount(t *testing.T) {
 
 func TestExecuteUnknownCommand(t *testing.T) {
 	bundle := &resources.ExecutionResources{
-		Invocation: arguments.Invocation{
-			Command:    arguments.Command("nonsense"),
-			OutputMode: arguments.OutputText,
-		},
+		Command: "nonsense",
 	}
 	result, exitCode, _, _ := executeBundle(t, bundle)
 	if exitCode != ExitInternal {
