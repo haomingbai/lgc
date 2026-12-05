@@ -9,7 +9,7 @@ Building requires Go 1.22 or newer. The Makefile wraps the commands used by CI:
 
 | Target | What it does |
 |---|---|
-| `make build` | Builds `./cmd/lgc` into `./lgc` |
+| `make build` | Builds `./cmd/lgc` into `./lgc` (supports `VERSION=...` override via `-ldflags -X`) |
 | `make test` | Runs `go test ./...` |
 | `make race` | Runs `go test -race ./...` |
 | `make vet` | Runs `go vet ./...` |

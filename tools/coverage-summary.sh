@@ -45,7 +45,7 @@ BRANCH_CSV="$STAGE/branches.csv"
 COMBINED_CSV="$STAGE/packages.csv"
 REPORT="$OUTPUT_DIR/coverage-summary.md"
 
-COVER_PACKAGES=$(CDPATH= cd -- "$ROOT" && go list ./... | grep -v '/tools/' | paste -sd, -)
+COVER_PACKAGES=$(CDPATH= cd -- "$ROOT" && go list ./... | grep -Ev '/tools(/|$)' | paste -sd, -)
 
 echo "coverage-summary: running statement coverage" >&2
 (

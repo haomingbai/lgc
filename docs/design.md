@@ -51,10 +51,16 @@ The system has three top-level components:
 
 The `cmd` component is itself a one-way pipeline of four internal components:
 an argument reader, a configuration reader, a resource generator, and an
-executor. The configuration reader consumes the argument reader's invocation
-because a command-line option selects the configuration file location. The
-resource generator depends on both reads, and the executor receives only the
-generated execution bundle.
+executor. `resources` is the sole composition root that imports concrete
+plugins and registers them through `port.Provider.Register`. The configuration
+reader receives a `ProviderCatalog` interface from the registry so it never
+imports concrete plugin packages, delegating plugin defaults and schema
+validation to each plugin's `port.DefaultConfigProvider` and
+`port.ConfigValidator`. The resource generator produces a command-scoped
+execution bundle without performing live network I/O, and the executor receives
+only that bundle without importing `arguments` or `configuration`. Pre-executor
+errors still flow through the executor's `WriteError` formatter so `--json`
+emits a versioned error envelope on every failure path.
 
 The dependency direction is deliberate:
 
@@ -198,7 +204,13 @@ Two rules apply to every flow:
 1. The extension unit is a typed provider, not a bag of unrelated callbacks.
 2. Service interfaces live with `lib`; concrete implementations live in
    `plugin`.
-3. `cmd` is the only composition root.
+3. `cmd/internal/resources` is the only composition root importing concrete
+   plugins; `cmd/internal/configuration` depends only on the `ProviderCatalog`
+   interface, and `cmd/internal/executor` never imports `arguments` or
+   `configuration`.
+   Inside `lib`, core workflow packages (`lib/config`, `lib/submission`,
+   `lib/judge`) depend on narrow session interfaces rather than the concrete
+   `*session.LuoguSession` transport type.
 4. First-release providers are registered at build time. This avoids Go dynamic
    library ABI and platform constraints; the same capability boundaries can
    support a separate process protocol later.

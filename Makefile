@@ -1,15 +1,17 @@
 GO ?= go
+VERSION ?= 0.2.0-dev
+LDFLAGS = -X github.com/haomingbai/lgc/cmd/internal/executor.Version=$(VERSION)
 
 # The tools package is development-only; keeping it out of the measured set
 # prevents tooling code from counting toward product coverage.
-COVER_PACKAGES = $(shell $(GO) list ./... | grep -v '/tools/' | paste -sd, -)
+COVER_PACKAGES = $(shell $(GO) list ./... | grep -Ev '/tools(/|$$)' | paste -sd, -)
 
 .PHONY: all build test race vet fmt check statement-coverage coverage coverage-summary branch-coverage branch-gate clean
 
 all: check test build
 
 build:
-	$(GO) build -o lgc ./cmd/lgc
+	$(GO) build -ldflags "$(LDFLAGS)" -o lgc ./cmd/lgc
 
 test:
 	$(GO) test ./...
@@ -21,8 +23,11 @@ vet:
 	$(GO) vet ./...
 
 fmt:
-	@gofmt -l $$(find . -name '*.go' -not -path './.git/*') | tee /tmp/lgc-gofmt
-	@test ! -s /tmp/lgc-gofmt
+	@unformatted=$$(gofmt -l $$(find . -name '*.go' -not -path './.git/*')); \
+	if [ -n "$$unformatted" ]; then \
+		printf '%s\n' "$$unformatted" >&2; \
+		exit 1; \
+	fi
 
 check: fmt vet test
 
