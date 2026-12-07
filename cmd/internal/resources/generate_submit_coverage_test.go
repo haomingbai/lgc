@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -264,4 +266,101 @@ func TestCoverageGenerateSubmitFailures(t *testing.T) {
 			t.Fatalf("error = %v, want restore failure", err)
 		}
 	})
+
+	t.Run("missing language without source extension", func(t *testing.T) {
+		registry := NewRegistry()
+		store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
+		cmdCovRegisterStore(t, registry, "test.store", store)
+		_, err := NewGenerator(registry).Generate(
+			context.Background(),
+			arguments.Invocation{
+				Command:       arguments.CommandSubmit,
+				ProblemID:     "P1001",
+				ProblemIDSet:  true,
+				SourceCode:    "int main() {}",
+				SourceCodeSet: true,
+			},
+			cmdCovSubmitConfig(
+				untrustedBaseURL,
+				t.TempDir(),
+				configuration.PluginSelection{SessionStore: "test.store"},
+				nil,
+			),
+		)
+		if err == nil || !errors.Is(err, domain.ErrUsage) ||
+			!strings.Contains(err.Error(), "submit requires a language") {
+			t.Fatalf("error = %v, want ErrUsage", err)
+		}
+	})
+
+	t.Run("missing language with extensionless source file", func(t *testing.T) {
+		registry := NewRegistry()
+		store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
+		cmdCovRegisterStore(t, registry, "test.store", store)
+		sourcePath := filepath.Join(t.TempDir(), "Makefile")
+		if err := os.WriteFile(sourcePath, []byte("all:\n"), 0o600); err != nil {
+			t.Fatalf("write source file: %v", err)
+		}
+		_, err := NewGenerator(registry).Generate(
+			context.Background(),
+			arguments.Invocation{
+				Command:       arguments.CommandSubmit,
+				ProblemID:     "P1001",
+				ProblemIDSet:  true,
+				SourcePath:    sourcePath,
+				SourcePathSet: true,
+			},
+			cmdCovSubmitConfig(
+				untrustedBaseURL,
+				t.TempDir(),
+				configuration.PluginSelection{SessionStore: "test.store"},
+				nil,
+			),
+		)
+		if err == nil || !errors.Is(err, domain.ErrUsage) ||
+			!strings.Contains(err.Error(), "submit requires a language") {
+			t.Fatalf("error = %v, want ErrUsage", err)
+		}
+	})
+}
+
+func TestCoverageGenerateSubmitSourceExtensionAllowsOmittedLanguage(t *testing.T) {
+	registry := NewRegistry()
+	store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
+	cmdCovRegisterStore(t, registry, "test.store", store)
+
+	sourcePath := filepath.Join(t.TempDir(), "main.cpp")
+	if err := os.WriteFile(sourcePath, []byte("int main() {}"), 0o600); err != nil {
+		t.Fatalf("write source file: %v", err)
+	}
+
+	bundle, err := NewGenerator(registry).Generate(
+		context.Background(),
+		arguments.Invocation{
+			Command:       arguments.CommandSubmit,
+			ProblemID:     "P1001",
+			ProblemIDSet:  true,
+			SourcePath:    sourcePath,
+			SourcePathSet: true,
+		},
+		cmdCovSubmitConfig(
+			"https://example.test",
+			t.TempDir(),
+			configuration.PluginSelection{SessionStore: "test.store"},
+			nil,
+		),
+	)
+	if err != nil {
+		t.Fatalf("Generate returned error: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+	if bundle.Submit.Language != "" {
+		t.Fatalf("Language = %q, want empty", bundle.Submit.Language)
+	}
+	if bundle.Submit.SourcePath != sourcePath {
+		t.Fatalf("SourcePath = %q, want %q", bundle.Submit.SourcePath, sourcePath)
+	}
+	if bundle.Submit.SourceText != "int main() {}" {
+		t.Fatalf("SourceText = %q", bundle.Submit.SourceText)
+	}
 }

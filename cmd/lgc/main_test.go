@@ -89,8 +89,9 @@ func newFakeLuogu(t *testing.T) *fakeLuogu {
 				"problem.show": "/problem/{pid}"
 			},
 			"CodeLanguage": {
-				"27": {"id":27,"type":"Cpp20","name":"C++20","disabled":false,"canO2":true},
-				"7": {"id":7,"type":"Python3","name":"Python 3","disabled":false,"canO2":false}
+				"12": {"id":12,"type":"Cpp14","name":"C++14","disabled":false,"canO2":true,"fileExt":["cpp"]},
+				"27": {"id":27,"type":"Cpp20","name":"C++20","disabled":false,"canO2":true,"fileExt":["cpp","cc"]},
+				"7": {"id":7,"type":"Python3","name":"Python 3","disabled":false,"canO2":false,"fileExt":"py"}
 			},
 			"RecordStatus": {
 				"0": {"id":0,"type":"Waiting","name":"Waiting","shortName":"Waiting"},

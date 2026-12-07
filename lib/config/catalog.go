@@ -217,6 +217,51 @@ func (c *Catalog) LanguageByID(id domain.LanguageID) (domain.Language, bool) {
 	return cloneLanguage(language), true
 }
 
+// LookupLanguageByExtension finds an enabled language matching a file extension.
+//
+// Extensions are compared case-insensitively after trimming whitespace and any
+// leading dot. When multiple enabled languages share an extension, the match
+// with the highest ID is returned.
+func (c *Catalog) LookupLanguageByExtension(extension string) (domain.Language, bool) {
+	target := normalizeExtension(extension)
+	if target == "" {
+		return domain.Language{}, false
+	}
+	languages := c.Current().Languages
+	if len(languages) == 0 {
+		return domain.Language{}, false
+	}
+
+	var best domain.Language
+	found := false
+	for _, language := range languages {
+		if language.Disabled || !languageHasExtension(language, target) {
+			continue
+		}
+		if !found || language.ID > best.ID {
+			best = language
+			found = true
+		}
+	}
+	if !found {
+		return domain.Language{}, false
+	}
+	return cloneLanguage(best), true
+}
+
+func normalizeExtension(extension string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(extension), "."))
+}
+
+func languageHasExtension(language domain.Language, target string) bool {
+	for _, candidate := range language.FileExts {
+		if normalizeExtension(candidate) == target {
+			return true
+		}
+	}
+	return false
+}
+
 // RecordStatus looks up one status by its runtime numeric ID.
 func (c *Catalog) RecordStatus(id int) (domain.RecordStatus, bool) {
 	snapshot := c.Current()

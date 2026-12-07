@@ -26,9 +26,10 @@ func testCatalog(t *testing.T) *config.Catalog {
 			"api.problem.submit": "/fe/api/problem/submit/{pid}",
 		},
 		Languages: map[domain.LanguageID]domain.Language{
-			27: {ID: 27, Type: "Cpp20", Name: "C++20", Family: "C++", CanO2: true},
-			28: {ID: 28, Type: "Python3", Name: "Python 3", Disabled: true},
-			29: {ID: 29, Type: "Go", Name: "Go"},
+			12: {ID: 12, Type: "Cpp14", Name: "C++14", Family: "C++", CanO2: true, FileExts: []string{"cpp"}},
+			27: {ID: 27, Type: "Cpp20", Name: "C++20", Family: "C++", CanO2: true, FileExts: []string{"cpp", "cc"}},
+			28: {ID: 28, Type: "Python3", Name: "Python 3", Disabled: true, FileExts: []string{"py"}},
+			29: {ID: 29, Type: "Go", Name: "Go", FileExts: []string{"go"}},
 		},
 	})
 	if err != nil {
@@ -118,6 +119,57 @@ func TestSubmissionBuilderNilCatalog(t *testing.T) {
 	_, err := builder.Build(SubmissionInput{RequestedLanguage: "Cpp20"})
 	if !errors.Is(err, domain.ErrInvalidLanguage) {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestSubmissionBuilderInfersLanguageFromSourceExtension(t *testing.T) {
+	builder := NewSubmissionBuilder(testCatalog(t))
+
+	got, err := builder.Build(SubmissionInput{
+		Problem:    domain.Problem{ID: "P1001"},
+		SourcePath: " /tmp/main.cpp ",
+		Code:       "  int main() { return 0; }  ",
+		RequestO2:  true,
+	})
+	if err != nil {
+		t.Fatalf("Build returned error: %v", err)
+	}
+	if got.LanguageID != domain.LanguageID(27) {
+		t.Fatalf("LanguageID = %d, want 27", got.LanguageID)
+	}
+	if got.EnableO2 != 1 {
+		t.Fatalf("EnableO2 = %d, want 1", got.EnableO2)
+	}
+	if got.Code != "int main() { return 0; }" {
+		t.Fatalf("Code = %q", got.Code)
+	}
+
+	explicitOverrides, err := builder.Build(SubmissionInput{
+		Problem:           domain.Problem{ID: "P1001"},
+		RequestedLanguage: "Go",
+		SourcePath:        "main.cpp",
+		Code:              "package main",
+	})
+	if err != nil {
+		t.Fatalf("Build with explicit language returned error: %v", err)
+	}
+	if explicitOverrides.LanguageID != domain.LanguageID(29) {
+		t.Fatalf("LanguageID = %d, want 29", explicitOverrides.LanguageID)
+	}
+
+	_, err = builder.Build(SubmissionInput{
+		SourcePath: "main.go",
+		RequestO2:  true,
+	})
+	if !errors.Is(err, domain.ErrO2Unsupported) {
+		t.Fatalf("error = %v, want ErrO2Unsupported", err)
+	}
+
+	for _, sourcePath := range []string{"main.py", "main.rs", "Makefile", ""} {
+		_, err = builder.Build(SubmissionInput{SourcePath: sourcePath})
+		if !errors.Is(err, domain.ErrInvalidLanguage) {
+			t.Fatalf("Build(SourcePath=%q) error = %v, want ErrInvalidLanguage", sourcePath, err)
+		}
 	}
 }
 

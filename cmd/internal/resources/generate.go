@@ -2,7 +2,10 @@ package resources
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/cmd/internal/configuration"
@@ -84,6 +87,15 @@ func (g *Generator) generateSubmit(
 	if err != nil {
 		return err
 	}
+	language := resolveSubmitLanguage(invocation, cfg)
+	if strings.TrimSpace(language) == "" &&
+		(!invocation.SourcePathSet || strings.TrimPrefix(filepath.Ext(strings.TrimSpace(invocation.SourcePath)), ".") == "") {
+		return domain.Wrap(
+			domain.ErrUsage,
+			"submit",
+			errors.New("submit requires a language: pass --lang, set language in the configuration, or use --source with a recognized file extension"),
+		)
+	}
 	solver, err := g.openOptionalCaptcha(ctx, cfg, bundle)
 	if err != nil {
 		return err
@@ -120,6 +132,16 @@ func (g *Generator) generateSubmit(
 	return nil
 }
 
+func resolveSubmitLanguage(
+	invocation arguments.Invocation,
+	cfg configuration.Configuration,
+) string {
+	if invocation.LanguageSet {
+		return invocation.Language
+	}
+	return cfg.DefaultLanguage
+}
+
 func buildSubmitPlan(
 	invocation arguments.Invocation,
 	cfg configuration.Configuration,
@@ -130,9 +152,10 @@ func buildSubmitPlan(
 	solver port.CaptchaSolver,
 	updateSource port.RecordUpdateSource,
 ) *SubmitPlan {
-	language := cfg.DefaultLanguage
-	if invocation.LanguageSet {
-		language = invocation.Language
+	language := resolveSubmitLanguage(invocation, cfg)
+	sourcePath := ""
+	if invocation.SourcePathSet {
+		sourcePath = invocation.SourcePath
 	}
 	wait := true
 	if invocation.WaitSet {
@@ -141,6 +164,7 @@ func buildSubmitPlan(
 	return &SubmitPlan{
 		ProblemID:          invocation.ProblemID,
 		Language:           language,
+		SourcePath:         sourcePath,
 		SourceText:         sourceText,
 		RequestO2:          invocation.RequestO2,
 		Wait:               wait,

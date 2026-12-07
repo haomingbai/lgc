@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/haomingbai/lgc/lib/config"
@@ -17,6 +18,7 @@ import (
 type SubmissionInput struct {
 	Problem           problem.Problem
 	RequestedLanguage string
+	SourcePath        string
 	Code              string
 	RequestO2         bool
 }
@@ -80,13 +82,37 @@ func (b *SubmissionBuilder) Build(
 			domain.ErrInvalidLanguage, "build submission", errMissingCatalog,
 		)
 	}
-	language, found := b.catalog.LookupLanguage(input.RequestedLanguage)
-	if !found {
-		return Submission{}, domain.Wrap(
-			domain.ErrInvalidLanguage,
-			"build submission",
-			fmt.Errorf("language %q is not available", input.RequestedLanguage),
-		)
+	var (
+		language domain.Language
+		found    bool
+	)
+	requestedLanguage := strings.TrimSpace(input.RequestedLanguage)
+	if requestedLanguage != "" {
+		language, found = b.catalog.LookupLanguage(input.RequestedLanguage)
+		if !found {
+			return Submission{}, domain.Wrap(
+				domain.ErrInvalidLanguage,
+				"build submission",
+				fmt.Errorf("language %q is not available", input.RequestedLanguage),
+			)
+		}
+	} else {
+		ext := filepath.Ext(strings.TrimSpace(input.SourcePath))
+		if ext == "" {
+			return Submission{}, domain.Wrap(
+				domain.ErrInvalidLanguage,
+				"build submission",
+				fmt.Errorf("language %q is not available", input.RequestedLanguage),
+			)
+		}
+		language, found = b.catalog.LookupLanguageByExtension(ext)
+		if !found {
+			return Submission{}, domain.Wrap(
+				domain.ErrInvalidLanguage,
+				"build submission",
+				fmt.Errorf("no enabled language matches file extension %q", ext),
+			)
+		}
 	}
 	if language.Disabled {
 		return Submission{}, domain.Wrap(
@@ -98,10 +124,14 @@ func (b *SubmissionBuilder) Build(
 	enableO2 := 0
 	if input.RequestO2 {
 		if !language.CanO2 {
+			languageLabel := requestedLanguage
+			if languageLabel == "" {
+				languageLabel = language.Name
+			}
 			return Submission{}, domain.Wrap(
 				domain.ErrO2Unsupported,
 				"build submission",
-				fmt.Errorf("language %q does not support O2", input.RequestedLanguage),
+				fmt.Errorf("language %q does not support O2", languageLabel),
 			)
 		}
 		enableO2 = 1

@@ -52,6 +52,7 @@ func (e *Executor) submit(
 	built, err := builder.Build(submission.SubmissionInput{
 		Problem:           domain.Problem{ID: plan.ProblemID},
 		RequestedLanguage: plan.Language,
+		SourcePath:        plan.SourcePath,
 		Code:              plan.SourceText,
 		RequestO2:         plan.RequestO2,
 	})

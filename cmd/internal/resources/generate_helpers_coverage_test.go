@@ -52,6 +52,8 @@ func cmdCovSubmitInvocation(source string) arguments.Invocation {
 		Command:       arguments.CommandSubmit,
 		ProblemID:     "P1001",
 		ProblemIDSet:  true,
+		Language:      "C++20",
+		LanguageSet:   true,
 		SourceCode:    source,
 		SourceCodeSet: true,
 	}

@@ -371,3 +371,75 @@ func TestCLICaptchaRetriesZeroOnLoginAndSubmit(t *testing.T) {
 		t.Fatalf("submit challenge fetches = %d, want 0", got)
 	}
 }
+
+func TestCLISubmitInfersLanguageFromSourceExtension(t *testing.T) {
+	fake := newFakeLuogu(t)
+	configDirectory := t.TempDir()
+	stateDirectory := t.TempDir()
+	homeDirectory := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configDirectory)
+	t.Setenv("XDG_STATE_HOME", stateDirectory)
+	t.Setenv("HOME", homeDirectory)
+	t.Setenv("LGC_PASSWORD", "secret")
+
+	configPath := filepath.Join(configDirectory, "lgc", "config.json")
+	writeTestConfig(t, fake.server.URL, configPath, "tester", "", "5s")
+	if code, _, stderr := runCLI(t, nil, "login", "--config", configPath, "--json"); code != 0 {
+		t.Fatalf("login exit = %d, stderr = %s", code, stderr)
+	}
+
+	sourcePath := filepath.Join(t.TempDir(), "main.cpp")
+	if err := os.WriteFile(sourcePath, []byte("int main() { return 0; }"), 0o600); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+
+	code, stdout, stderr := runCLI(
+		t, nil,
+		"submit", "P1001", "--config", configPath,
+		"--source", sourcePath, "--o2", "--json",
+	)
+	if code != 0 {
+		t.Fatalf("submit exit = %d, stderr = %s, stdout = %s", code, stderr, stdout)
+	}
+	var submitResult struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			LanguageID     int  `json:"language_id"`
+			SubmitAccepted bool `json:"submit_accepted"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &submitResult); err != nil {
+		t.Fatalf("decode submit result: %v", err)
+	}
+	if !submitResult.OK || !submitResult.Data.SubmitAccepted || submitResult.Data.LanguageID != 27 {
+		t.Fatalf("submit result = %+v, want language_id=27", submitResult)
+	}
+	if lang, _ := fake.lastSubmission(t)["lang"].(float64); int(lang) != 27 {
+		t.Fatalf("submitted lang = %v, want 27", fake.lastSubmission(t)["lang"])
+	}
+
+	fake.resetCounters()
+	code, stdout, _ = runCLI(
+		t, nil,
+		"submit", "P1001", "--config", configPath,
+		"--code", "int main() {}", "--json",
+	)
+	if code != 2 {
+		t.Fatalf("submit without language or source extension exit = %d, want 2; stdout = %s", code, stdout)
+	}
+	var errResult struct {
+		OK    bool `json:"ok"`
+		Error *struct {
+			Category string `json:"category"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &errResult); err != nil {
+		t.Fatalf("decode error result: %v", err)
+	}
+	if errResult.OK || errResult.Error == nil || errResult.Error.Category != "usage" {
+		t.Fatalf("error result = %+v, want usage", errResult)
+	}
+	if got := fake.submitPostsCount(); got != 0 {
+		t.Fatalf("submit posts = %d, want 0", got)
+	}
+}

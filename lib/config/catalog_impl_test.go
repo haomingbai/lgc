@@ -181,3 +181,43 @@ func TestCatalogIsImmutableAndRejectsInvalidReplace(t *testing.T) {
 		t.Fatal("failed Replace damaged the previous snapshot")
 	}
 }
+
+func TestLookupLanguageByExtension(t *testing.T) {
+	snapshot := DefaultSnapshot()
+	snapshot.Languages = map[domain.LanguageID]domain.Language{
+		12: {ID: 12, Type: "Cpp14", Name: "C++14", CanO2: true, FileExts: []string{"cpp", "cc"}},
+		27: {ID: 27, Type: "Cpp20", Name: "C++20", CanO2: true, FileExts: []string{".CPP", ".Cc"}},
+		99: {ID: 99, Type: "CppFuture", Name: "C++Future", Disabled: true, FileExts: []string{"cpp"}},
+		7:  {ID: 7, Type: "Py3", Name: "Python 3", FileExts: []string{"py"}},
+		5:  {ID: 5, Type: "Answer", Name: "Answer file", Disabled: true, FileExts: []string{"txt"}},
+	}
+	catalog, err := NewCatalog(snapshot)
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+
+	if lang, ok := catalog.LookupLanguageByExtension("py"); !ok || lang.ID != 7 {
+		t.Fatalf("LookupLanguageByExtension(py) = %+v ok=%v, want ID 7", lang, ok)
+	}
+	for _, ext := range []string{"cpp", ".cpp", "CPP", " .Cc "} {
+		lang, ok := catalog.LookupLanguageByExtension(ext)
+		if !ok || lang.ID != 27 {
+			t.Fatalf("LookupLanguageByExtension(%q) = %+v ok=%v, want ID 27", ext, lang, ok)
+		}
+	}
+	for _, ext := range []string{"", "   ", ".", "txt", "rs", "unknown"} {
+		if lang, ok := catalog.LookupLanguageByExtension(ext); ok {
+			t.Fatalf("LookupLanguageByExtension(%q) = %+v, want not found", ext, lang)
+		}
+	}
+
+	got, ok := catalog.LookupLanguageByExtension("cpp")
+	if !ok {
+		t.Fatal("LookupLanguageByExtension(cpp) failed")
+	}
+	got.FileExts[0] = "mutated"
+	again, ok := catalog.LookupLanguageByExtension("cpp")
+	if !ok || again.FileExts[0] != ".CPP" {
+		t.Fatalf("catalog extensions were mutated: %+v", again)
+	}
+}

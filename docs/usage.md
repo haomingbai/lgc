@@ -363,6 +363,9 @@ Examples:
 # Submit a file with C++20 and O2, waiting for the verdict
 ./lgc submit P1001 -l 'C++20' -o -s main.cpp
 
+# Submit a file and infer the default language from its file extension
+./lgc submit P1001 -o -s main.cpp
+
 # Submit from stdin and return immediately once accepted (prints RID)
 ./lgc submit P1001 -l 'Python 3' --stdin --no-wait < main.py
 
@@ -372,8 +375,14 @@ Examples:
 
 Language resolution uses Luogu's live runtime catalog (`GET /_lfe/config/auth`)
 in order: numeric ID, exact `type`, exact `name`, case-insensitive `type`,
-case-insensitive `name`. Requesting `--o2` on a language whose runtime `canO2`
-is `false` fails before any submission is sent.
+case-insensitive `name`. When `--lang` is omitted and `language` in
+`config.json` is empty, `lgc submit` infers the language from the `--source`
+file extension using enabled entries in `CodeLanguage.*.fileExt` (choosing the
+matching enabled language with the highest numeric ID when multiple entries
+share an extension). Submitting with `--code`, `--stdin`, or an extensionless
+`--source` path requires `--lang` or a configured `language` (otherwise `lgc`
+exits with code `2` before any network request). Requesting `--o2` on a
+language whose runtime `canO2` is `false` fails before any submission is sent.
 
 ## Automation and LLM-driven workflows
 

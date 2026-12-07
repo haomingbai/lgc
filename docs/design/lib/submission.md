@@ -41,6 +41,7 @@ or source-content policy.
 type SubmissionInput struct {
 	Problem           Problem
 	RequestedLanguage string
+	SourcePath        string
 	Code              string
 	RequestO2         bool
 }
@@ -77,8 +78,12 @@ func (b *SubmissionBuilder) Build(
 `Build` performs exactly this sequence:
 
 1. capture one current runtime catalog snapshot;
-2. look up `RequestedLanguage` once;
-3. reject a missing language with `ErrInvalidLanguage`;
+2. if `strings.TrimSpace(RequestedLanguage)` is non-empty, look up
+   `RequestedLanguage` once via `LookupLanguage`; otherwise extract
+   `filepath.Ext(strings.TrimSpace(SourcePath))` and look up once via
+   `LookupLanguageByExtension`;
+3. reject a missing language (or missing/unmatched extension) with
+   `ErrInvalidLanguage`;
 4. reject a disabled language with `ErrInvalidLanguage`;
 5. if `RequestO2` is true and `CanO2` is false, return
    `ErrO2Unsupported`;
@@ -91,7 +96,11 @@ sequenceDiagram
     participant C as Runtime Catalog
 
     B->>C: capture snapshot
-    B->>C: LookupLanguage(input.RequestedLanguage)
+    alt RequestedLanguage is non-empty
+        B->>C: LookupLanguage(input.RequestedLanguage)
+    else RequestedLanguage is empty
+        B->>C: LookupLanguageByExtension(filepath.Ext(input.SourcePath))
+    end
     C-->>B: Language and found
     alt missing or disabled
         B-->>B: ErrInvalidLanguage
@@ -104,10 +113,12 @@ sequenceDiagram
     end
 ```
 
-There is no default language. `RequestO2=false` always produces
+There is no hard-coded default language: when `RequestedLanguage` is empty,
+`SubmissionBuilder` falls back only to data-driven `SourcePath` extension
+inference from the runtime catalog. `RequestO2=false` always produces
 `EnableO2=0`; `RequestO2=true` produces `EnableO2=1` only after the runtime
-snapshot proves support. The one lookup uses the catalog's numeric-ID, exact
-type/name, and case-insensitive type/name precedence; the builder does not
+snapshot proves support. The explicit lookup uses the catalog's numeric-ID,
+exact type/name, and case-insensitive type/name precedence; the builder does not
 parse a language label itself.
 
 Upstream can return HTTP 200 for an unsupported O2 request while the resulting
@@ -321,6 +332,9 @@ Errors never include source text, cookies, CSRF values, or CAPTCHA answers.
 ## Tests
 
 - The builder performs one catalog lookup per build.
+- When `RequestedLanguage` is empty, the builder infers an enabled language from
+  `SourcePath`'s file extension, while an explicit `RequestedLanguage` takes
+  precedence over `SourcePath`.
 - Unknown language fails before encoding.
 - Disabled language fails before encoding.
 - O2 requested with `CanO2=false` fails before any POST.

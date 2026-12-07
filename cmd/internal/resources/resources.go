@@ -52,6 +52,7 @@ type LogoutPlan struct {
 type SubmitPlan struct {
 	ProblemID          string
 	Language           string
+	SourcePath         string
 	SourceText         string
 	RequestO2          bool
 	Wait               bool
@@ -144,6 +145,7 @@ func (r *ExecutionResources) Close() error {
 	r.closers = nil
 	if r.Submit != nil {
 		r.Submit.SourceText = ""
+		r.Submit.SourcePath = ""
 	}
 	r.mu.Unlock()
 

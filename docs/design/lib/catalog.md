@@ -89,6 +89,7 @@ func NewCatalog(initial RuntimeSnapshot) (*Catalog, error)
 func (c *Catalog) Current() RuntimeSnapshot
 func (c *Catalog) Replace(snapshot RuntimeSnapshot) error
 func (c *Catalog) LookupLanguage(value string) (Language, bool)
+func (c *Catalog) LookupLanguageByExtension(extension string) (Language, bool)
 func (c *Catalog) LanguageByID(id LanguageID) (Language, bool)
 func (c *Catalog) RecordStatus(id int) (RecordStatus, bool)
 ```
@@ -143,6 +144,19 @@ Validation rejects:
 Disabled languages remain available by explicit ID for diagnostics, but a
 caller must check `Disabled` before submission. `SubmissionBuilder` performs
 that check once as part of construction.
+
+`LookupLanguageByExtension` resolves an enabled language from a file extension
+using the `FileExts` metadata in `Current().Languages`:
+
+1. normalize the input (and candidate extensions) with
+   `strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ext), "."))`;
+2. return `found=false` immediately if the normalized extension is empty;
+3. ignore entries with `Disabled == true`;
+4. if one or more enabled languages match, return a copy of the matching
+   language with the highest numeric `ID`.
+
+This keeps extension inference deterministic and data-driven from the runtime
+catalog without hardcoding language IDs or names.
 
 ## O2 capability
 
@@ -205,6 +219,8 @@ endpoint paths remain configuration.
 - Numeric ID, exact type/name, and case-insensitive type/name tiers resolve the
   same language.
 - An ambiguous lookup tier falls through to the next tier.
+- Extension lookup normalizes whitespace, leading dots, and case, skips disabled
+  languages, and picks the highest ID among enabled matches.
 - Unknown and disabled languages remain distinguishable.
 - O2 capability is taken from metadata, not family or name heuristics.
 - Status terminality follows the snapshot rule (statuses `0` and `1` are
