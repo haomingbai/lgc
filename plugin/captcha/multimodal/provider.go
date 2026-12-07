@@ -20,7 +20,8 @@ const (
 	// APIVersion is the extension API version implemented by this provider.
 	APIVersion = 1
 
-	defaultEndpoint         = "https://api.deepseek.com/chat/completions"
+	defaultBaseURL          = "https://api.deepseek.com"
+	defaultChatPath         = "/chat/completions"
 	defaultModel            = "deepseek-flash"
 	defaultAPIKeyRef        = "env:LGC_CAPTCHA_API_KEY"
 	defaultTimeout          = 60 * time.Second
@@ -42,7 +43,8 @@ const (
 
 // Config contains the multimodal CAPTCHA provider settings.
 type Config struct {
-	Endpoint            string        `json:"endpoint"`
+	BaseURL             string        `json:"base_url"`
+	Endpoint            string        `json:"endpoint,omitempty"`
 	Model               string        `json:"model"`
 	APIKeyRef           string        `json:"api_key_ref"`
 	APIKey              string        `json:"api_key,omitempty"` // resolved transiently by cmd
@@ -96,7 +98,7 @@ func (*Provider) ValidateConfig(providerConfig port.ProviderConfig) error {
 // CAPTCHA solver.
 func (*Provider) DefaultConfig() port.ProviderConfig {
 	return port.ProviderConfig{
-		"endpoint":              pluginutil.MarshalRaw(defaultEndpoint),
+		"base_url":              pluginutil.MarshalRaw(defaultBaseURL),
 		"model":                 pluginutil.MarshalRaw(defaultModel),
 		"api_key_ref":           pluginutil.MarshalRaw(defaultAPIKeyRef),
 		"timeout":               pluginutil.MarshalRaw(defaultTimeoutString),

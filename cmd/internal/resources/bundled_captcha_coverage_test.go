@@ -223,3 +223,56 @@ func TestCoverageOpenCaptchaResolvesSecret(t *testing.T) {
 		t.Fatal("factory received a nil provider configuration")
 	}
 }
+
+type roundRobinTestSolver struct {
+	answer string
+}
+
+func (s *roundRobinTestSolver) Solve(context.Context, domain.CaptchaChallenge) (string, error) {
+	return s.answer, nil
+}
+
+func TestRoundRobinCaptchaSolverAlternates(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.RegisterCaptcha(
+		cmdCovDescriptor("test.first", port.ProviderCaptcha),
+		func(context.Context, port.ProviderConfig) (port.CaptchaSolver, error) {
+			return &roundRobinTestSolver{answer: "first"}, nil
+		},
+	); err != nil {
+		t.Fatalf("register first: %v", err)
+	}
+	if err := registry.RegisterCaptcha(
+		cmdCovDescriptor("test.second", port.ProviderCaptcha),
+		func(context.Context, port.ProviderConfig) (port.CaptchaSolver, error) {
+			return &roundRobinTestSolver{answer: "second"}, nil
+		},
+	); err != nil {
+		t.Fatalf("register second: %v", err)
+	}
+	bundle := &ExecutionResources{}
+	defer func() { _ = bundle.Close() }()
+	solver, err := NewGenerator(registry).openConfiguredCaptcha(
+		context.Background(),
+		configuration.Configuration{
+			CaptchaStrategy:  configuration.CaptchaStrategyRoundRobin,
+			CaptchaProviders: []string{"test.first", "test.second"},
+		},
+		bundle,
+	)
+	if err != nil {
+		t.Fatalf("openConfiguredCaptcha: %v", err)
+	}
+	got1, err := solver.Solve(context.Background(), domain.CaptchaChallenge{})
+	if err != nil || got1 != "first" {
+		t.Fatalf("first Solve = %q, %v", got1, err)
+	}
+	got2, err := solver.Solve(context.Background(), domain.CaptchaChallenge{})
+	if err != nil || got2 != "second" {
+		t.Fatalf("second Solve = %q, %v", got2, err)
+	}
+	got3, err := solver.Solve(context.Background(), domain.CaptchaChallenge{})
+	if err != nil || got3 != "first" {
+		t.Fatalf("third Solve = %q, %v", got3, err)
+	}
+}

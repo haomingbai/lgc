@@ -147,7 +147,8 @@ func TestCoverageProviderValidateAndDefaultConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeConfig(DefaultConfig()): %v", err)
 	}
-	if decoded.Endpoint != defaultEndpoint ||
+	if decoded.Endpoint != defaultBaseURL+defaultChatPath ||
+		decoded.BaseURL != defaultBaseURL ||
 		decoded.Model != defaultModel ||
 		decoded.APIKeyRef != defaultAPIKeyRef ||
 		decoded.Timeout != defaultTimeout ||

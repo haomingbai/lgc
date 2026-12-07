@@ -33,8 +33,9 @@ func newFakeCatalog() *fakeCatalog {
 	return &fakeCatalog{
 		providers: map[port.ProviderKind]map[string]bool{
 			port.ProviderCaptcha: {
-				DefaultCaptchaProviderID: true,
-				CommandCaptchaProviderID: true,
+				DefaultCaptchaProviderID:    true,
+				MultimodalCaptchaProviderID: true,
+				CommandCaptchaProviderID:    true,
 			},
 			port.ProviderSessionStore: {
 				DefaultSessionStoreProviderID: true,
@@ -45,6 +46,15 @@ func newFakeCatalog() *fakeCatalog {
 		},
 		defaults: map[string]port.ProviderConfig{
 			DefaultCaptchaProviderID: {
+				"endpoint":              raw("https://api.deepseek.com/v1/tools/ocr"),
+				"purpose":               raw("text_recognition"),
+				"api_key_ref":           raw("env:LGC_CAPTCHA_API_KEY"),
+				"timeout":               raw("60s"),
+				"max_response_bytes":    raw(65536),
+				"max_answer_bytes":      raw(256),
+				"max_transport_retries": raw(1),
+			},
+			MultimodalCaptchaProviderID: {
 				"endpoint":              raw("https://api.deepseek.com/chat/completions"),
 				"model":                 raw("deepseek-flash"),
 				"api_key_ref":           raw("env:LGC_CAPTCHA_API_KEY"),
@@ -63,8 +73,9 @@ func newFakeCatalog() *fakeCatalog {
 			},
 		},
 		validators: map[string]func(port.ProviderConfig) error{
-			DefaultCaptchaProviderID: validateFakeMultimodal,
-			CommandCaptchaProviderID: validateFakeCommand,
+			DefaultCaptchaProviderID:    validateFakeMultimodal,
+			MultimodalCaptchaProviderID: validateFakeMultimodal,
+			CommandCaptchaProviderID:    validateFakeCommand,
 		},
 	}
 }

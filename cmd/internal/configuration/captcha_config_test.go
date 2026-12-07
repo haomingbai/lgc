@@ -13,7 +13,36 @@ import (
 func TestCaptchaOverridesMergeIntoSelectedProvider(t *testing.T) {
 	isolateEnvironment(t)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
+		Command:             arguments.CommandLogin,
+		CaptchaEndpoint:     "https://example.test/v1/tools/ocr",
+		CaptchaEndpointSet:  true,
+		CaptchaAPIKeyEnv:    "LGC_CUSTOM_OCR_KEY",
+		CaptchaAPIKeyEnvSet: true,
+	})
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	if configurationValue.Plugins.Captcha != DefaultCaptchaProviderID {
+		t.Fatalf("captcha provider = %q", configurationValue.Plugins.Captcha)
+	}
+	providerConfig := configurationValue.PluginConfig[DefaultCaptchaProviderID]
+	if endpoint := decodeStringValue(t, providerConfig, "endpoint"); endpoint != "https://example.test/v1/tools/ocr" {
+		t.Fatalf("endpoint = %q", endpoint)
+	}
+	if reference := decodeStringValue(t, providerConfig, "api_key_ref"); reference != "env:LGC_CUSTOM_OCR_KEY" {
+		t.Fatalf("api_key_ref = %q", reference)
+	}
+	if purpose := decodeStringValue(t, providerConfig, "purpose"); purpose != "text_recognition" {
+		t.Fatalf("purpose = %q", purpose)
+	}
+}
+
+func TestMultimodalCaptchaOverridesMergeIntoSelectedProvider(t *testing.T) {
+	isolateEnvironment(t)
+	configurationValue, err := readConfiguration(t, arguments.Invocation{
 		Command:            arguments.CommandLogin,
+		CaptchaProvider:    MultimodalCaptchaProviderID,
+		CaptchaProviderSet: true,
 		CaptchaEndpoint:    "https://example.test/chat/completions",
 		CaptchaEndpointSet: true,
 		CaptchaModel:       "custom-model",
@@ -24,10 +53,10 @@ func TestCaptchaOverridesMergeIntoSelectedProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
-	if configurationValue.Plugins.Captcha != DefaultCaptchaProviderID {
+	if configurationValue.Plugins.Captcha != MultimodalCaptchaProviderID {
 		t.Fatalf("captcha provider = %q", configurationValue.Plugins.Captcha)
 	}
-	providerConfig := configurationValue.PluginConfig[DefaultCaptchaProviderID]
+	providerConfig := configurationValue.PluginConfig[MultimodalCaptchaProviderID]
 	if endpoint := decodeStringValue(t, providerConfig, "endpoint"); endpoint != "https://example.test/chat/completions" {
 		t.Fatalf("endpoint = %q", endpoint)
 	}
@@ -96,7 +125,16 @@ func TestCaptchaOverrideRejectedForOtherProvider(t *testing.T) {
 		CaptchaCommandSet: true,
 	})
 	if err == nil || !errors.Is(err, domain.ErrUsage) {
-		t.Fatalf("command override on multimodal error = %v, want ErrUsage", err)
+		t.Fatalf("command override on ocr error = %v, want ErrUsage", err)
+	}
+
+	_, err = readConfiguration(t, arguments.Invocation{
+		Command:         arguments.CommandLogin,
+		CaptchaModel:    "custom-model",
+		CaptchaModelSet: true,
+	})
+	if err == nil || !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("model override on ocr error = %v, want ErrUsage", err)
 	}
 }
 
@@ -120,7 +158,7 @@ func TestPartialProviderConfigurationKeepsDefaults(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.multimodal": {"model": "custom-model"}
+			"lgc.captcha.ocr": {"purpose": "rich_layout_recognition"}
 		}
 	}`)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
@@ -132,8 +170,8 @@ func TestPartialProviderConfigurationKeepsDefaults(t *testing.T) {
 		t.Fatalf("Read returned error: %v", err)
 	}
 	providerConfig := configurationValue.PluginConfig[DefaultCaptchaProviderID]
-	if model := decodeStringValue(t, providerConfig, "model"); model != "custom-model" {
-		t.Fatalf("model = %q", model)
+	if purpose := decodeStringValue(t, providerConfig, "purpose"); purpose != "rich_layout_recognition" {
+		t.Fatalf("purpose = %q", purpose)
 	}
 	if endpoint := decodeStringValue(t, providerConfig, "endpoint"); endpoint == "" {
 		t.Fatal("default endpoint was lost")
@@ -144,7 +182,7 @@ func TestLiteralAPIKeyIsAccepted(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.multimodal": {"api_key": "secret-value"}
+			"lgc.captcha.ocr": {"api_key": "secret-value"}
 		}
 	}`)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
@@ -165,7 +203,7 @@ func TestLiteralAPIKeyTypeIsValidated(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.multimodal": {"api_key": 42}
+			"lgc.captcha.ocr": {"api_key": 42}
 		}
 	}`)
 	_, err := readConfiguration(t, arguments.Invocation{
@@ -182,7 +220,7 @@ func TestCaptchaAPIKeyEnvOverridesLiteralKey(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.multimodal": {"api_key": "literal-secret"}
+			"lgc.captcha.ocr": {"api_key": "literal-secret"}
 		}
 	}`)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
@@ -214,5 +252,83 @@ func TestMultimodalCaptchaRequiresCredential(t *testing.T) {
 	}
 	if err := validateFile(file, catalog); err == nil || !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("error = %v, want ErrUsage", err)
+	}
+}
+
+func TestRoundRobinStrategyWithDistinctProviderOverrides(t *testing.T) {
+	isolateEnvironment(t)
+	cfg, err := readConfiguration(t, arguments.Invocation{
+		Command:                     arguments.CommandLogin,
+		CaptchaStrategy:             CaptchaStrategyRoundRobin,
+		CaptchaStrategySet:          true,
+		CaptchaProviders:            []string{DefaultCaptchaProviderID, MultimodalCaptchaProviderID},
+		CaptchaProvidersSet:         true,
+		CaptchaOCRBaseURL:           "https://ocr.example.test",
+		CaptchaOCRBaseURLSet:        true,
+		CaptchaOCRPurpose:           "rich_layout_recognition",
+		CaptchaOCRPurposeSet:        true,
+		CaptchaOCRAPIKeyEnv:         "LGC_OCR_KEY",
+		CaptchaOCRAPIKeyEnvSet:      true,
+		CaptchaOCRRetries:           2,
+		CaptchaOCRRetriesSet:        true,
+		CaptchaMultimodalBaseURL:    "https://llm.example.test",
+		CaptchaMultimodalBaseURLSet: true,
+		CaptchaModel:                "custom-vl",
+		CaptchaModelSet:             true,
+		CaptchaMultimodalRetries:    3,
+		CaptchaMultimodalRetriesSet: true,
+	})
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	if cfg.CaptchaStrategy != CaptchaStrategyRoundRobin {
+		t.Fatalf("strategy = %q", cfg.CaptchaStrategy)
+	}
+	if len(cfg.CaptchaProviders) != 2 {
+		t.Fatalf("providers = %v", cfg.CaptchaProviders)
+	}
+	ocrCfg := cfg.PluginConfig[DefaultCaptchaProviderID]
+	if got := decodeStringValue(t, ocrCfg, "base_url"); got != "https://ocr.example.test" {
+		t.Fatalf("ocr base_url = %q", got)
+	}
+	if got := decodeStringValue(t, ocrCfg, "purpose"); got != "rich_layout_recognition" {
+		t.Fatalf("ocr purpose = %q", got)
+	}
+	if got := decodeStringValue(t, ocrCfg, "api_key_ref"); got != "env:LGC_OCR_KEY" {
+		t.Fatalf("ocr api_key_ref = %q", got)
+	}
+	mmCfg := cfg.PluginConfig[MultimodalCaptchaProviderID]
+	if got := decodeStringValue(t, mmCfg, "base_url"); got != "https://llm.example.test" {
+		t.Fatalf("multimodal base_url = %q", got)
+	}
+	if got := decodeStringValue(t, mmCfg, "model"); got != "custom-vl" {
+		t.Fatalf("multimodal model = %q", got)
+	}
+}
+
+func TestInvalidCaptchaStrategyAndMismatchRejected(t *testing.T) {
+	isolateEnvironment(t)
+	if _, err := readConfiguration(t, arguments.Invocation{
+		Command:            arguments.CommandLogin,
+		CaptchaStrategy:    "invalid",
+		CaptchaStrategySet: true,
+	}); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("invalid strategy err = %v, want ErrUsage", err)
+	}
+	if _, err := readConfiguration(t, arguments.Invocation{
+		Command:             arguments.CommandLogin,
+		CaptchaProviders:    []string{"unknown.provider"},
+		CaptchaProvidersSet: true,
+	}); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("unknown provider err = %v, want ErrUsage", err)
+	}
+	if _, err := readConfiguration(t, arguments.Invocation{
+		Command:              arguments.CommandLogin,
+		CaptchaProvider:      MultimodalCaptchaProviderID,
+		CaptchaProviderSet:   true,
+		CaptchaOCRBaseURL:    "https://ocr.example.test",
+		CaptchaOCRBaseURLSet: true,
+	}); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("ocr flag on multimodal err = %v, want ErrUsage", err)
 	}
 }

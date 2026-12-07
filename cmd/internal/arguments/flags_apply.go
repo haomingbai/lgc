@@ -77,6 +77,29 @@ func applyCaptchaCommonFlags(
 		invocation.CaptchaProvider = values.captchaProvider
 		invocation.CaptchaProviderSet = true
 	}
+	if set["captcha-strategy"] {
+		if strings.TrimSpace(values.captchaStrategy) == "" {
+			return usageError("--captcha-strategy requires single or round_robin")
+		}
+		invocation.CaptchaStrategy = strings.TrimSpace(values.captchaStrategy)
+		invocation.CaptchaStrategySet = true
+	}
+	if set["captcha-providers"] {
+		var providers []string
+		for _, item := range values.captchaProviders {
+			for _, part := range strings.Split(item, ",") {
+				trimmed := strings.TrimSpace(part)
+				if trimmed != "" {
+					providers = append(providers, trimmed)
+				}
+			}
+		}
+		if len(providers) == 0 {
+			return usageError("--captcha-providers requires at least one non-empty provider ID")
+		}
+		invocation.CaptchaProviders = providers
+		invocation.CaptchaProvidersSet = true
+	}
 	if set["captcha-retries"] {
 		if values.captchaRetries < 0 {
 			return usageError("--captcha-retries must not be negative")
@@ -95,7 +118,46 @@ func applyCaptchaCommonFlags(
 		invocation.CaptchaArgs = append([]string(nil), values.captchaArgs...)
 		invocation.CaptchaArgsSet = true
 	}
+	if err := applyOCRCaptchaFlags(invocation, values, set); err != nil {
+		return err
+	}
 	return applyMultimodalCaptchaFlags(invocation, values, set)
+}
+
+func applyOCRCaptchaFlags(
+	invocation *Invocation,
+	values *commandFlags,
+	set map[string]bool,
+) error {
+	if set["captcha-ocr-base-url"] {
+		if strings.TrimSpace(values.captchaOCRBaseURL) == "" {
+			return usageError("--captcha-ocr-base-url requires a non-empty URL")
+		}
+		invocation.CaptchaOCRBaseURL = values.captchaOCRBaseURL
+		invocation.CaptchaOCRBaseURLSet = true
+	}
+	if set["captcha-ocr-purpose"] {
+		if strings.TrimSpace(values.captchaOCRPurpose) == "" {
+			return usageError("--captcha-ocr-purpose requires a non-empty purpose")
+		}
+		invocation.CaptchaOCRPurpose = values.captchaOCRPurpose
+		invocation.CaptchaOCRPurposeSet = true
+	}
+	if set["captcha-ocr-api-key-env"] {
+		if !environmentNamePattern.MatchString(values.captchaOCRAPIKeyEnv) {
+			return usageError("--captcha-ocr-api-key-env requires a valid environment variable name")
+		}
+		invocation.CaptchaOCRAPIKeyEnv = values.captchaOCRAPIKeyEnv
+		invocation.CaptchaOCRAPIKeyEnvSet = true
+	}
+	if set["captcha-ocr-retries"] {
+		if values.captchaOCRRetries < 0 {
+			return usageError("--captcha-ocr-retries must not be negative")
+		}
+		invocation.CaptchaOCRRetries = values.captchaOCRRetries
+		invocation.CaptchaOCRRetriesSet = true
+	}
+	return nil
 }
 
 func applyMultimodalCaptchaFlags(
@@ -110,11 +172,25 @@ func applyMultimodalCaptchaFlags(
 		invocation.CaptchaEndpoint = values.captchaEndpoint
 		invocation.CaptchaEndpointSet = true
 	}
+	if set["captcha-multimodal-base-url"] {
+		if strings.TrimSpace(values.captchaMultimodalBaseURL) == "" {
+			return usageError("--captcha-multimodal-base-url requires a non-empty URL")
+		}
+		invocation.CaptchaMultimodalBaseURL = values.captchaMultimodalBaseURL
+		invocation.CaptchaMultimodalBaseURLSet = true
+	}
 	if set["captcha-model"] {
 		if strings.TrimSpace(values.captchaModel) == "" {
 			return usageError("--captcha-model requires a non-empty model name")
 		}
 		invocation.CaptchaModel = values.captchaModel
+		invocation.CaptchaModelSet = true
+	}
+	if set["captcha-multimodal-model"] {
+		if strings.TrimSpace(values.captchaMultimodalModel) == "" {
+			return usageError("--captcha-multimodal-model requires a non-empty model name")
+		}
+		invocation.CaptchaModel = values.captchaMultimodalModel
 		invocation.CaptchaModelSet = true
 	}
 	if set["captcha-api-key-env"] {
@@ -124,9 +200,27 @@ func applyMultimodalCaptchaFlags(
 		invocation.CaptchaAPIKeyEnv = values.captchaAPIKeyEnv
 		invocation.CaptchaAPIKeyEnvSet = true
 	}
+	if set["captcha-multimodal-api-key-env"] {
+		if !environmentNamePattern.MatchString(values.captchaMultimodalAPIKeyEnv) {
+			return usageError("--captcha-multimodal-api-key-env requires a valid environment variable name")
+		}
+		invocation.CaptchaAPIKeyEnv = values.captchaMultimodalAPIKeyEnv
+		invocation.CaptchaAPIKeyEnvSet = true
+	}
 	if set["captcha-thinking"] {
 		invocation.CaptchaThinking = values.captchaThinking
 		invocation.CaptchaThinkingSet = true
+	}
+	if set["captcha-multimodal-thinking"] {
+		invocation.CaptchaThinking = values.captchaMultimodalThinking
+		invocation.CaptchaThinkingSet = true
+	}
+	if set["captcha-multimodal-retries"] {
+		if values.captchaMultimodalRetries < 0 {
+			return usageError("--captcha-multimodal-retries must not be negative")
+		}
+		invocation.CaptchaMultimodalRetries = values.captchaMultimodalRetries
+		invocation.CaptchaMultimodalRetriesSet = true
 	}
 	return nil
 }

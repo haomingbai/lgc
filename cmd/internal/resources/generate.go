@@ -18,11 +18,10 @@ func (g *Generator) generateLogin(
 	cfg configuration.Configuration,
 	bundle *ExecutionResources,
 ) error {
-	solver, err := g.openCaptcha(ctx, cfg, cfg.Plugins.Captcha)
+	solver, err := g.openConfiguredCaptcha(ctx, cfg, bundle)
 	if err != nil {
 		return err
 	}
-	bundle.track(solver)
 
 	store, err := g.openSessionStore(ctx, cfg)
 	if err != nil {
@@ -203,15 +202,10 @@ func (g *Generator) openOptionalCaptcha(
 	cfg configuration.Configuration,
 	bundle *ExecutionResources,
 ) (port.CaptchaSolver, error) {
-	if cfg.Plugins.Captcha == "" {
+	if cfg.CaptchaStrategy != configuration.CaptchaStrategyRoundRobin && cfg.Plugins.Captcha == "" {
 		return nil, nil
 	}
-	solver, err := g.openCaptcha(ctx, cfg, cfg.Plugins.Captcha)
-	if err != nil {
-		return nil, err
-	}
-	bundle.track(solver)
-	return solver, nil
+	return g.openConfiguredCaptcha(ctx, cfg, bundle)
 }
 
 func (g *Generator) openOptionalRecordUpdate(

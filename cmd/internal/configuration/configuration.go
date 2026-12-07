@@ -17,9 +17,15 @@ import (
 
 const (
 	// DefaultCaptchaProviderID is the default CAPTCHA provider identifier.
-	DefaultCaptchaProviderID = "lgc.captcha.multimodal"
+	DefaultCaptchaProviderID = "lgc.captcha.ocr"
+	// MultimodalCaptchaProviderID is the multimodal-model CAPTCHA provider identifier.
+	MultimodalCaptchaProviderID = "lgc.captcha.multimodal"
 	// CommandCaptchaProviderID is the external-command CAPTCHA provider identifier.
 	CommandCaptchaProviderID = "lgc.captcha.command"
+	// CaptchaStrategySingle uses the single configured CAPTCHA provider.
+	CaptchaStrategySingle = "single"
+	// CaptchaStrategyRoundRobin alternates across configured CAPTCHA providers.
+	CaptchaStrategyRoundRobin = "round_robin"
 	// DefaultSessionStoreProviderID is the default session-store provider identifier.
 	DefaultSessionStoreProviderID = "lgc.sessionstore.file"
 	// DefaultProblemLoaderProviderID is the default problem-loader provider identifier.
@@ -59,33 +65,37 @@ type PluginSelection struct {
 // Duration fields use Go duration syntax ("30s", "3m"). Unknown fields are
 // rejected so that a typo cannot silently change behavior.
 type File struct {
-	Profile        string                         `json:"profile,omitempty"`
-	BaseURL        string                         `json:"base_url,omitempty"`
-	Account        string                         `json:"account,omitempty"`
-	RequestTimeout string                         `json:"request_timeout,omitempty"`
-	JudgeTimeout   string                         `json:"judge_timeout,omitempty"`
-	PollInterval   string                         `json:"poll_interval,omitempty"`
-	CaptchaRetries int                            `json:"captcha_retries,omitempty"`
-	SessionDir     string                         `json:"session_dir,omitempty"`
-	Language       string                         `json:"language,omitempty"`
-	Plugins        PluginSelection                `json:"plugins,omitempty"`
-	PluginConfig   map[string]port.ProviderConfig `json:"plugin_config,omitempty"`
+	Profile          string                         `json:"profile,omitempty"`
+	BaseURL          string                         `json:"base_url,omitempty"`
+	Account          string                         `json:"account,omitempty"`
+	RequestTimeout   string                         `json:"request_timeout,omitempty"`
+	JudgeTimeout     string                         `json:"judge_timeout,omitempty"`
+	PollInterval     string                         `json:"poll_interval,omitempty"`
+	CaptchaRetries   int                            `json:"captcha_retries,omitempty"`
+	CaptchaStrategy  string                         `json:"captcha_strategy,omitempty"`
+	CaptchaProviders []string                       `json:"captcha_providers,omitempty"`
+	SessionDir       string                         `json:"session_dir,omitempty"`
+	Language         string                         `json:"language,omitempty"`
+	Plugins          PluginSelection                `json:"plugins,omitempty"`
+	PluginConfig     map[string]port.ProviderConfig `json:"plugin_config,omitempty"`
 }
 
 // Configuration is the validated, non-secret command configuration.
 type Configuration struct {
-	Path            string
-	Profile         string
-	BaseURL         string
-	Account         string
-	RequestTimeout  time.Duration
-	JudgeTimeout    time.Duration
-	PollInterval    time.Duration
-	CaptchaRetries  int
-	SessionDir      string
-	DefaultLanguage string
-	Plugins         PluginSelection
-	PluginConfig    map[string]port.ProviderConfig
+	Path             string
+	Profile          string
+	BaseURL          string
+	Account          string
+	RequestTimeout   time.Duration
+	JudgeTimeout     time.Duration
+	PollInterval     time.Duration
+	CaptchaRetries   int
+	CaptchaStrategy  string
+	CaptchaProviders []string
+	SessionDir       string
+	DefaultLanguage  string
+	Plugins          PluginSelection
+	PluginConfig     map[string]port.ProviderConfig
 
 	// Raw is the document as loaded from disk, before command-line overrides.
 	// It is used by "config show" and never contains a resolved secret.
@@ -166,12 +176,13 @@ func DefaultFile(catalog ProviderCatalog) File {
 		pluginConfigs = cloneProviderConfigs(catalog.DefaultConfigs())
 	}
 	return File{
-		Profile:        defaultProfile,
-		BaseURL:        defaultBaseURL,
-		RequestTimeout: defaultRequestTimeout,
-		JudgeTimeout:   defaultJudgeTimeout,
-		PollInterval:   defaultPollInterval,
-		CaptchaRetries: defaultCaptchaRetries,
+		Profile:         defaultProfile,
+		BaseURL:         defaultBaseURL,
+		RequestTimeout:  defaultRequestTimeout,
+		JudgeTimeout:    defaultJudgeTimeout,
+		PollInterval:    defaultPollInterval,
+		CaptchaRetries:  defaultCaptchaRetries,
+		CaptchaStrategy: CaptchaStrategySingle,
 		Plugins: PluginSelection{
 			Captcha:       DefaultCaptchaProviderID,
 			SessionStore:  DefaultSessionStoreProviderID,
@@ -187,14 +198,15 @@ func DefaultFile(catalog ProviderCatalog) File {
 func defaultConfiguration(catalog ProviderCatalog) Configuration {
 	file := DefaultFile(catalog)
 	return Configuration{
-		Profile:        file.Profile,
-		BaseURL:        strings.TrimRight(file.BaseURL, "/"),
-		RequestTimeout: 30 * time.Second,
-		JudgeTimeout:   180 * time.Second,
-		PollInterval:   time.Second,
-		CaptchaRetries: file.CaptchaRetries,
-		Plugins:        file.Plugins,
-		PluginConfig:   cloneProviderConfigs(file.PluginConfig),
+		Profile:         file.Profile,
+		BaseURL:         strings.TrimRight(file.BaseURL, "/"),
+		RequestTimeout:  30 * time.Second,
+		JudgeTimeout:    180 * time.Second,
+		PollInterval:    time.Second,
+		CaptchaRetries:  file.CaptchaRetries,
+		CaptchaStrategy: file.CaptchaStrategy,
+		Plugins:         file.Plugins,
+		PluginConfig:    cloneProviderConfigs(file.PluginConfig),
 	}
 }
 
@@ -211,17 +223,19 @@ func Encode(file File) ([]byte, error) {
 // Resolved secrets and any literal secret fields are removed.
 func EffectiveFile(configurationValue Configuration) File {
 	file := File{
-		Profile:        configurationValue.Profile,
-		BaseURL:        configurationValue.BaseURL,
-		Account:        configurationValue.Account,
-		RequestTimeout: configurationValue.RequestTimeout.String(),
-		JudgeTimeout:   configurationValue.JudgeTimeout.String(),
-		PollInterval:   configurationValue.PollInterval.String(),
-		CaptchaRetries: configurationValue.CaptchaRetries,
-		SessionDir:     configurationValue.SessionDir,
-		Language:       configurationValue.DefaultLanguage,
-		Plugins:        configurationValue.Plugins,
-		PluginConfig:   cloneProviderConfigs(configurationValue.PluginConfig),
+		Profile:          configurationValue.Profile,
+		BaseURL:          configurationValue.BaseURL,
+		Account:          configurationValue.Account,
+		RequestTimeout:   configurationValue.RequestTimeout.String(),
+		JudgeTimeout:     configurationValue.JudgeTimeout.String(),
+		PollInterval:     configurationValue.PollInterval.String(),
+		CaptchaRetries:   configurationValue.CaptchaRetries,
+		CaptchaStrategy:  configurationValue.CaptchaStrategy,
+		CaptchaProviders: append([]string(nil), configurationValue.CaptchaProviders...),
+		SessionDir:       configurationValue.SessionDir,
+		Language:         configurationValue.DefaultLanguage,
+		Plugins:          configurationValue.Plugins,
+		PluginConfig:     cloneProviderConfigs(configurationValue.PluginConfig),
 	}
 	for _, providerConfig := range file.PluginConfig {
 		delete(providerConfig, "api_key")
@@ -260,20 +274,31 @@ func finalize(
 		}
 	}
 
+	strategy := strings.TrimSpace(file.CaptchaStrategy)
+	if strategy == "" {
+		strategy = CaptchaStrategySingle
+	}
+	providers := append([]string(nil), file.CaptchaProviders...)
+	if strategy == CaptchaStrategyRoundRobin && len(providers) == 0 {
+		providers = []string{DefaultCaptchaProviderID, MultimodalCaptchaProviderID}
+	}
+
 	return Configuration{
-		Path:            path,
-		Profile:         file.Profile,
-		BaseURL:         strings.TrimRight(file.BaseURL, "/"),
-		Account:         file.Account,
-		RequestTimeout:  requestTimeout,
-		JudgeTimeout:    judgeTimeout,
-		PollInterval:    pollInterval,
-		CaptchaRetries:  file.CaptchaRetries,
-		SessionDir:      sessionDirectory,
-		DefaultLanguage: file.Language,
-		Plugins:         file.Plugins,
-		PluginConfig:    cloneProviderConfigs(file.PluginConfig),
-		Raw:             raw,
+		Path:             path,
+		Profile:          file.Profile,
+		BaseURL:          strings.TrimRight(file.BaseURL, "/"),
+		Account:          file.Account,
+		RequestTimeout:   requestTimeout,
+		JudgeTimeout:     judgeTimeout,
+		PollInterval:     pollInterval,
+		CaptchaRetries:   file.CaptchaRetries,
+		CaptchaStrategy:  strategy,
+		CaptchaProviders: providers,
+		SessionDir:       sessionDirectory,
+		DefaultLanguage:  file.Language,
+		Plugins:          file.Plugins,
+		PluginConfig:     cloneProviderConfigs(file.PluginConfig),
+		Raw:              raw,
 	}, nil
 }
 

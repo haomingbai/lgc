@@ -19,10 +19,35 @@ func validateFile(file File, catalog ProviderCatalog) error {
 	if file.CaptchaRetries < 0 {
 		return usageError("captcha_retries must not be negative")
 	}
+	if err := validateCaptchaStrategy(file.CaptchaStrategy, file.CaptchaProviders, catalog); err != nil {
+		return err
+	}
 	if err := validatePluginSelection(file.Plugins, catalog); err != nil {
 		return err
 	}
 	return validatePluginConfigs(file, catalog)
+}
+
+func validateCaptchaStrategy(
+	strategy string,
+	providers []string,
+	catalog ProviderCatalog,
+) error {
+	switch strings.TrimSpace(strategy) {
+	case "", CaptchaStrategySingle:
+	case CaptchaStrategyRoundRobin:
+	default:
+		return usageError("captcha_strategy must be %q or %q", CaptchaStrategySingle, CaptchaStrategyRoundRobin)
+	}
+	if catalog == nil {
+		return nil
+	}
+	for _, providerID := range providers {
+		if !catalog.HasProvider(port.ProviderCaptcha, providerID) {
+			return usageError("captcha_providers selects unknown provider %q", providerID)
+		}
+	}
+	return nil
 }
 
 func validateBaseURL(value string) error {
@@ -90,11 +115,20 @@ func validatePluginConfigs(file File, catalog ProviderCatalog) error {
 			return usageError("plugin_config contains unknown provider %q", providerID)
 		}
 	}
-	for _, providerID := range []string{
-		file.Plugins.Captcha,
+	active := []string{
 		file.Plugins.SessionStore,
 		file.Plugins.ProblemLoader,
-	} {
+	}
+	if strings.TrimSpace(file.CaptchaStrategy) == CaptchaStrategyRoundRobin {
+		providers := file.CaptchaProviders
+		if len(providers) == 0 {
+			providers = []string{DefaultCaptchaProviderID, MultimodalCaptchaProviderID}
+		}
+		active = append(active, providers...)
+	} else {
+		active = append(active, file.Plugins.Captcha)
+	}
+	for _, providerID := range active {
 		if providerID == "" {
 			continue
 		}

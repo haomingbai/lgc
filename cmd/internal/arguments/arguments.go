@@ -82,22 +82,38 @@ type Invocation struct {
 	WaitSet        bool
 
 	// CAPTCHA overrides.
-	CaptchaProvider     string
-	CaptchaProviderSet  bool
-	CaptchaRetries      int
-	CaptchaRetriesSet   bool
-	CaptchaCommand      string
-	CaptchaCommandSet   bool
-	CaptchaArgs         []string
-	CaptchaArgsSet      bool
-	CaptchaEndpoint     string
-	CaptchaEndpointSet  bool
-	CaptchaModel        string
-	CaptchaModelSet     bool
-	CaptchaAPIKeyEnv    string
-	CaptchaAPIKeyEnvSet bool
-	CaptchaThinking     bool
-	CaptchaThinkingSet  bool
+	CaptchaProvider             string
+	CaptchaProviderSet          bool
+	CaptchaStrategy             string
+	CaptchaStrategySet          bool
+	CaptchaProviders            []string
+	CaptchaProvidersSet         bool
+	CaptchaRetries              int
+	CaptchaRetriesSet           bool
+	CaptchaCommand              string
+	CaptchaCommandSet           bool
+	CaptchaArgs                 []string
+	CaptchaArgsSet              bool
+	CaptchaEndpoint             string
+	CaptchaEndpointSet          bool
+	CaptchaModel                string
+	CaptchaModelSet             bool
+	CaptchaAPIKeyEnv            string
+	CaptchaAPIKeyEnvSet         bool
+	CaptchaThinking             bool
+	CaptchaThinkingSet          bool
+	CaptchaOCRBaseURL           string
+	CaptchaOCRBaseURLSet        bool
+	CaptchaOCRPurpose           string
+	CaptchaOCRPurposeSet        bool
+	CaptchaOCRAPIKeyEnv         string
+	CaptchaOCRAPIKeyEnvSet      bool
+	CaptchaOCRRetries           int
+	CaptchaOCRRetriesSet        bool
+	CaptchaMultimodalBaseURL    string
+	CaptchaMultimodalBaseURLSet bool
+	CaptchaMultimodalRetries    int
+	CaptchaMultimodalRetriesSet bool
 
 	// Problem output.
 	RawProblem    bool

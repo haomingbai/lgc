@@ -16,6 +16,7 @@ import (
 var secretReferencePattern = regexp.MustCompile(`^env:[A-Za-z_][A-Za-z0-9_]*$`)
 
 type configWire struct {
+	BaseURL             string               `json:"base_url"`
 	Endpoint            string               `json:"endpoint"`
 	Model               string               `json:"model"`
 	APIKeyRef           *string              `json:"api_key_ref"`
@@ -79,7 +80,8 @@ func decodeConfigDocument(
 	}
 
 	config := Config{
-		Endpoint:        wire.Endpoint,
+		BaseURL:         strings.TrimSpace(wire.BaseURL),
+		Endpoint:        strings.TrimSpace(wire.Endpoint),
 		Model:           strings.TrimSpace(wire.Model),
 		DisableThinking: true,
 		JSONResponse:    true,
@@ -111,11 +113,23 @@ func validateCoreFields(
 	timeout *pluginutil.Duration,
 	requireTimeout bool,
 ) error {
-	if strings.TrimSpace(config.Endpoint) == "" {
-		return errors.New("endpoint is required")
-	}
-	if err := validateEndpoint(config.Endpoint); err != nil {
-		return err
+	if config.Endpoint == "" {
+		if config.BaseURL == "" {
+			return errors.New("endpoint is required")
+		}
+		if err := validateEndpoint(config.BaseURL); err != nil {
+			return err
+		}
+		config.Endpoint = strings.TrimRight(config.BaseURL, "/") + defaultChatPath
+	} else {
+		if err := validateEndpoint(config.Endpoint); err != nil {
+			return err
+		}
+		if config.BaseURL != "" {
+			if err := validateEndpoint(config.BaseURL); err != nil {
+				return err
+			}
+		}
 	}
 	if config.Model == "" {
 		return errors.New("model is required")

@@ -165,6 +165,10 @@ func newFakeLuogu(t *testing.T) *fakeLuogu {
 		writer.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(writer, `{"choices":[{"message":{"content":"{\"answer\":\"abcd\"}"}}]}`)
 	})
+	mux.HandleFunc("/v1/tools/ocr", func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, `{"pages":[{"index":0,"text":"abcd","finish_reason":"stop"}]}`)
+	})
 
 	fake.server = httptest.NewServer(mux)
 	t.Cleanup(fake.server.Close)
@@ -255,10 +259,9 @@ func writeTestConfig(
 	file.JudgeTimeout = judgeTimeout
 	sessionDirectory := t.TempDir()
 	file.SessionDir = sessionDirectory
-	multimodal := file.PluginConfig[configuration.DefaultCaptchaProviderID]
-	setJSONField(t, multimodal, "endpoint", serverURL+"/chat/completions")
-	setJSONField(t, multimodal, "model", "test-model")
-	setJSONField(t, multimodal, "api_key_ref", "env:LGC_TEST_API_KEY")
+	ocrConfig := file.PluginConfig[configuration.DefaultCaptchaProviderID]
+	setJSONField(t, ocrConfig, "endpoint", serverURL+"/v1/tools/ocr")
+	setJSONField(t, ocrConfig, "api_key_ref", "env:LGC_TEST_API_KEY")
 	encoded, err := configuration.Encode(file)
 	if err != nil {
 		t.Fatalf("encode configuration: %v", err)

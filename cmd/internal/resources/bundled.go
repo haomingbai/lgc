@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/cmd/internal/configuration"
@@ -16,6 +17,7 @@ import (
 	"github.com/haomingbai/lgc/lib/port"
 	captchacommand "github.com/haomingbai/lgc/plugin/captcha/command"
 	captchamultimodal "github.com/haomingbai/lgc/plugin/captcha/multimodal"
+	captchaocr "github.com/haomingbai/lgc/plugin/captcha/ocr"
 	problemhttp "github.com/haomingbai/lgc/plugin/problem/http"
 	sessionfile "github.com/haomingbai/lgc/plugin/sessionstore/file"
 )
@@ -34,6 +36,7 @@ func NewBundledRegistry() (*Registry, error) {
 	providers := []port.Provider{
 		captchacommand.NewProvider(),
 		captchamultimodal.NewProvider(),
+		captchaocr.NewProvider(),
 		sessionfile.NewProvider(),
 		problemhttp.NewProvider(),
 	}
@@ -132,6 +135,55 @@ func hasLiteralAPIKey(resolved port.ProviderConfig) (bool, error) {
 		)
 	}
 	return strings.TrimSpace(key) != "", nil
+}
+
+type roundRobinCaptchaSolver struct {
+	solvers []port.CaptchaSolver
+	next    atomic.Uint64
+}
+
+func (r *roundRobinCaptchaSolver) Solve(
+	ctx context.Context,
+	challenge domain.CaptchaChallenge,
+) (string, error) {
+	index := r.next.Add(1) - 1
+	solver := r.solvers[index%uint64(len(r.solvers))]
+	return solver.Solve(ctx, challenge)
+}
+
+func (g *Generator) openConfiguredCaptcha(
+	ctx context.Context,
+	cfg configuration.Configuration,
+	bundle *ExecutionResources,
+) (port.CaptchaSolver, error) {
+	if cfg.CaptchaStrategy == configuration.CaptchaStrategyRoundRobin {
+		providers := cfg.CaptchaProviders
+		if len(providers) == 0 {
+			providers = []string{
+				configuration.DefaultCaptchaProviderID,
+				configuration.MultimodalCaptchaProviderID,
+			}
+		}
+		solvers := make([]port.CaptchaSolver, 0, len(providers))
+		for _, providerID := range providers {
+			solver, err := g.openCaptcha(ctx, cfg, providerID)
+			if err != nil {
+				return nil, err
+			}
+			bundle.track(solver)
+			solvers = append(solvers, solver)
+		}
+		if len(solvers) == 1 {
+			return solvers[0], nil
+		}
+		return &roundRobinCaptchaSolver{solvers: solvers}, nil
+	}
+	solver, err := g.openCaptcha(ctx, cfg, cfg.Plugins.Captcha)
+	if err != nil {
+		return nil, err
+	}
+	bundle.track(solver)
+	return solver, nil
 }
 
 func (g *Generator) openCaptcha(

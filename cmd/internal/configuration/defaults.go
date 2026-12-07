@@ -7,6 +7,7 @@ import (
 )
 
 func cloneFile(file File) File {
+	file.CaptchaProviders = append([]string(nil), file.CaptchaProviders...)
 	file.PluginConfig = cloneProviderConfigs(file.PluginConfig)
 	return file
 }

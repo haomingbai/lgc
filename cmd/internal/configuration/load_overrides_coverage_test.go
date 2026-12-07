@@ -39,7 +39,7 @@ func TestCoverageLoadFileErrors(t *testing.T) {
 		}
 	}
 
-	path := writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.multimodal":null}}`)
+	path := writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.ocr":null}}`)
 	file, found, err := loadFile(path, true, catalog)
 	if err != nil || !found {
 		t.Fatalf("null provider: %v, %v", found, err)
@@ -48,14 +48,14 @@ func TestCoverageLoadFileErrors(t *testing.T) {
 		t.Fatal("null provider config was not preserved as nil")
 	}
 
-	path = writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.multimodal":{"model":"custom"}}}`)
+	path = writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.ocr":{"purpose":"rich_layout_recognition"}}}`)
 	file, _, err = loadFile(path, true, catalog)
 	if err != nil {
 		t.Fatalf("partial provider: %v", err)
 	}
 	providerConfig := file.PluginConfig[DefaultCaptchaProviderID]
-	if string(providerConfig["model"]) != `"custom"` {
-		t.Fatalf("model = %s", providerConfig["model"])
+	if string(providerConfig["purpose"]) != `"rich_layout_recognition"` {
+		t.Fatalf("purpose = %s", providerConfig["purpose"])
 	}
 	if _, present := providerConfig["endpoint"]; !present {
 		t.Fatal("partial provider lost the default endpoint")
@@ -66,7 +66,7 @@ func TestCoverageMergeDefaultProviderConfigs(t *testing.T) {
 	catalog := newFakeCatalog()
 	directory := &File{PluginConfig: nil}
 	mergeDefaultProviderConfigs(
-		[]byte(`{"plugin_config":{"lgc.captcha.multimodal":{"model":"m"}}}`),
+		[]byte(`{"plugin_config":{"lgc.captcha.ocr":{"purpose":"rich_layout_recognition"}}}`),
 		directory,
 		catalog,
 	)
@@ -75,7 +75,7 @@ func TestCoverageMergeDefaultProviderConfigs(t *testing.T) {
 	}
 	nullTarget := &File{PluginConfig: nil}
 	mergeDefaultProviderConfigs(
-		[]byte(`{"plugin_config":{"lgc.captcha.multimodal":null}}`),
+		[]byte(`{"plugin_config":{"lgc.captcha.ocr":null}}`),
 		nullTarget,
 		catalog,
 	)
@@ -87,7 +87,7 @@ func TestCoverageMergeDefaultProviderConfigs(t *testing.T) {
 	// A provider value that is valid JSON but not an object keeps its defaults.
 	kept := DefaultFile(catalog)
 	mergeDefaultProviderConfigs(
-		[]byte(`{"plugin_config":{"lgc.captcha.multimodal":42}}`),
+		[]byte(`{"plugin_config":{"lgc.captcha.ocr":42}}`),
 		&kept,
 		catalog,
 	)
@@ -98,7 +98,7 @@ func TestCoverageMergeDefaultProviderConfigs(t *testing.T) {
 
 func TestCoverageApplyOverridesAllFields(t *testing.T) {
 	file := DefaultFile(newFakeCatalog())
-	file.PluginConfig[DefaultCaptchaProviderID]["api_key"] = json.RawMessage(`"literal"`)
+	file.PluginConfig[MultimodalCaptchaProviderID]["api_key"] = json.RawMessage(`"literal"`)
 	invocation := arguments.Invocation{
 		ProfileSet:          true,
 		Profile:             "profile",
@@ -115,7 +115,7 @@ func TestCoverageApplyOverridesAllFields(t *testing.T) {
 		CaptchaRetriesSet:   true,
 		CaptchaRetries:      4,
 		CaptchaProviderSet:  true,
-		CaptchaProvider:     DefaultCaptchaProviderID,
+		CaptchaProvider:     MultimodalCaptchaProviderID,
 		CaptchaEndpointSet:  true,
 		CaptchaEndpoint:     "https://example.test/chat",
 		CaptchaModelSet:     true,
@@ -134,7 +134,7 @@ func TestCoverageApplyOverridesAllFields(t *testing.T) {
 		file.PollInterval != "3s" {
 		t.Fatalf("file = %+v", file)
 	}
-	providerConfig := file.PluginConfig[DefaultCaptchaProviderID]
+	providerConfig := file.PluginConfig[MultimodalCaptchaProviderID]
 	if _, present := providerConfig["api_key"]; present {
 		t.Fatal("--captcha-api-key-env did not delete the literal key")
 	}
@@ -155,13 +155,15 @@ func TestCoverageApplyOverridesAllFields(t *testing.T) {
 func TestCoverageApplyOverridesThinkingDisabled(t *testing.T) {
 	file := DefaultFile(newFakeCatalog())
 	invocation := arguments.Invocation{
+		CaptchaProviderSet: true,
+		CaptchaProvider:    MultimodalCaptchaProviderID,
 		CaptchaThinkingSet: true,
 		CaptchaThinking:    false,
 	}
 	if err := applyOverrides(&file, invocation); err != nil {
 		t.Fatalf("applyOverrides: %v", err)
 	}
-	providerConfig := file.PluginConfig[DefaultCaptchaProviderID]
+	providerConfig := file.PluginConfig[MultimodalCaptchaProviderID]
 	var disableThinking bool
 	if err := json.Unmarshal(providerConfig["disable_thinking"], &disableThinking); err != nil || !disableThinking {
 		t.Fatalf("disable_thinking = %v, %v", disableThinking, err)

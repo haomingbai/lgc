@@ -16,14 +16,25 @@ type commandFlags struct {
 	judgeTimeout   time.Duration
 	pollInterval   time.Duration
 
-	captchaProvider  string
-	captchaRetries   int
-	captchaCommand   string
-	captchaArgs      []string
-	captchaEndpoint  string
-	captchaModel     string
-	captchaAPIKeyEnv string
-	captchaThinking  bool
+	captchaProvider            string
+	captchaStrategy            string
+	captchaProviders           []string
+	captchaRetries             int
+	captchaCommand             string
+	captchaArgs                []string
+	captchaEndpoint            string
+	captchaModel               string
+	captchaAPIKeyEnv           string
+	captchaThinking            bool
+	captchaOCRBaseURL          string
+	captchaOCRPurpose          string
+	captchaOCRAPIKeyEnv        string
+	captchaOCRRetries          int
+	captchaMultimodalBaseURL   string
+	captchaMultimodalModel     string
+	captchaMultimodalAPIKeyEnv string
+	captchaMultimodalThinking  bool
+	captchaMultimodalRetries   int
 
 	help bool
 
@@ -102,13 +113,24 @@ func addCommonFlags(flagSet *pflag.FlagSet, values *commandFlags) {
 	flagSet.DurationVarP(&values.judgeTimeout, "judge-timeout", "", 0, "bound for judge observation (default from configuration)")
 	flagSet.DurationVarP(&values.pollInterval, "poll-interval", "", 0, "initial judge-record poll interval (default from configuration)")
 	flagSet.StringVarP(&values.captchaProvider, "captcha-provider", "", "", "CAPTCHA provider ID (default from configuration)")
+	flagSet.StringVarP(&values.captchaStrategy, "captcha-strategy", "", "", "CAPTCHA provider strategy: single or round_robin")
+	flagSet.StringArrayVarP(&values.captchaProviders, "captcha-providers", "", nil, "CAPTCHA provider IDs for round_robin strategy (repeatable)")
 	flagSet.IntVarP(&values.captchaRetries, "captcha-retries", "", 0, "CAPTCHA retry bound (default from configuration)")
 	flagSet.StringVarP(&values.captchaCommand, "captcha-command", "", "", "executable for the command CAPTCHA provider")
 	flagSet.StringArrayVarP(&values.captchaArgs, "captcha-arg", "", nil, "argument for the command CAPTCHA provider (repeatable; exactly one {image} placeholder)")
-	flagSet.StringVarP(&values.captchaEndpoint, "captcha-endpoint", "", "", "endpoint URL for the multimodal CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaEndpoint, "captcha-endpoint", "", "", "endpoint URL for the selected API CAPTCHA provider")
 	flagSet.StringVarP(&values.captchaModel, "captcha-model", "", "", "model name for the multimodal CAPTCHA provider")
-	flagSet.StringVarP(&values.captchaAPIKeyEnv, "captcha-api-key-env", "", "", "environment variable holding the multimodal API key")
+	flagSet.StringVarP(&values.captchaAPIKeyEnv, "captcha-api-key-env", "", "", "environment variable holding the API key for the selected CAPTCHA provider")
 	flagSet.BoolVarP(&values.captchaThinking, "captcha-thinking", "", false, "enable model thinking for the multimodal CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaOCRBaseURL, "captcha-ocr-base-url", "", "", "base URL for the DeepSeek OCR CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaOCRPurpose, "captcha-ocr-purpose", "", "", "OCR purpose: text_recognition or rich_layout_recognition")
+	flagSet.StringVarP(&values.captchaOCRAPIKeyEnv, "captcha-ocr-api-key-env", "", "", "environment variable holding the DeepSeek OCR API key")
+	flagSet.IntVarP(&values.captchaOCRRetries, "captcha-ocr-retries", "", 0, "transport retry bound for the DeepSeek OCR CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaMultimodalBaseURL, "captcha-multimodal-base-url", "", "", "base URL for the multimodal CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaMultimodalModel, "captcha-multimodal-model", "", "", "model name for the multimodal CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaMultimodalAPIKeyEnv, "captcha-multimodal-api-key-env", "", "", "environment variable holding the multimodal CAPTCHA API key")
+	flagSet.BoolVarP(&values.captchaMultimodalThinking, "captcha-multimodal-thinking", "", false, "enable model thinking for the multimodal CAPTCHA provider")
+	flagSet.IntVarP(&values.captchaMultimodalRetries, "captcha-multimodal-retries", "", 0, "transport retry bound for the multimodal CAPTCHA provider")
 	flagSet.BoolVarP(&values.help, "help", "h", false, "show help")
 }
 
