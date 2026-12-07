@@ -392,20 +392,15 @@ func TestCoverageGenerateConfigCommandsErrors(t *testing.T) {
 		t.Fatal("config show with malformed raw JSON succeeded")
 	}
 
-	// Missing config environment fails default path resolution for init and path.
+	// Missing config environment fails default path resolution for config path.
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "APPDATA", "USERPROFILE"} {
 		t.Setenv(name, "")
 	}
-	for _, command := range []arguments.Command{
-		arguments.CommandConfigInit,
-		arguments.CommandConfigPath,
-	} {
-		if _, err := generator.Generate(
-			context.Background(),
-			arguments.Invocation{Command: command},
-			configuration.Configuration{},
-		); !errors.Is(err, domain.ErrUsage) {
-			t.Fatalf("%s without path env error = %v, want ErrUsage", command, err)
-		}
+	if _, err := generator.Generate(
+		context.Background(),
+		arguments.Invocation{Command: arguments.CommandConfigPath},
+		configuration.Configuration{},
+	); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("%s without path env error = %v, want ErrUsage", arguments.CommandConfigPath, err)
 	}
 }

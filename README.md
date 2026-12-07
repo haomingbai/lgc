@@ -23,9 +23,8 @@ or LLM-driven workflows that need machine-readable verdicts and exit codes.
 Building requires Go 1.22 or newer.
 
 ```sh
-# Build the binary and generate the default configuration
+# Build the binary (the default configuration file is created automatically on first run)
 go build -o lgc ./cmd/lgc
-./lgc config init
 
 # Export the login password and log in (default CAPTCHA provider: lgc.captcha.ocr)
 export LGC_PASSWORD='<password>'
@@ -44,7 +43,7 @@ You can also store the plaintext `api_key` directly under
 `--captcha-ocr-api-key`, or `--captcha-multimodal-api-key`.
 
 You can also use short flags (`-l`, `-o`, `-s`, `-n`, `-j`, `-c`, `-p`, `-r`,
-`-a`, `-f`, `-h`), switch CAPTCHA providers with `--captcha-provider`, or pass
+`-a`, `-h`), switch CAPTCHA providers with `--captcha-provider`, or pass
 `--no-wait` to return as soon as the submission is accepted.
 
 For full CLI options, configuration paths, CAPTCHA provider setups, JSON output

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
@@ -61,6 +62,36 @@ func loadFile(path string, explicit bool, catalog ProviderCatalog) (File, bool, 
 	}
 	mergeDefaultProviderConfigs(data, &file, catalog)
 	return file, true, nil
+}
+
+// writeDefaultFile silently persists the default configuration when the
+// default configuration file does not yet exist.
+func writeDefaultFile(path string, file File) error {
+	content, err := Encode(file)
+	if err != nil {
+		return domain.Wrap(domain.ErrUsage, "encode default configuration", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return domain.Wrap(domain.ErrUsage, "create configuration directory", err)
+	}
+	fileHandle, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			if _, statErr := os.Stat(path); statErr == nil {
+				return nil
+			}
+		}
+		return domain.Wrap(domain.ErrUsage, "write default configuration", err)
+	}
+	if _, err := fileHandle.Write(content); err != nil {
+		_ = fileHandle.Close()
+		_ = os.Remove(path)
+		return domain.Wrap(domain.ErrUsage, "write default configuration", err)
+	}
+	if err := fileHandle.Close(); err != nil {
+		return domain.Wrap(domain.ErrUsage, "write default configuration", err)
+	}
+	return nil
 }
 
 // mergeDefaultProviderConfigs merges each explicitly supplied provider

@@ -255,7 +255,7 @@ func applyCommandFlags(
 		return applySubmitFlags(invocation, values, set, positionals)
 	case CommandProblem:
 		return applyProblemFlags(invocation, values, set, positionals)
-	case CommandLogout, CommandVersion, CommandConfigInit, CommandConfigShow, CommandConfigPath:
+	case CommandLogout, CommandVersion, CommandConfigShow, CommandConfigPath:
 		if len(positionals) != 0 {
 			return usageError(
 				"%s does not accept positional arguments: %s",
@@ -413,26 +413,20 @@ func applyProblemID(
 
 func applyConfigCommand(
 	invocation *Invocation,
-	values *commandFlags,
-	set map[string]bool,
+	_ *commandFlags,
+	_ map[string]bool,
 	positionals []string,
 ) error {
 	if len(positionals) == 0 {
-		return usageError("config requires a subcommand: init, show, or path")
+		return usageError("config requires a subcommand: show or path")
 	}
 	if len(positionals) > 1 {
 		return usageError("config accepts one subcommand, got %d", len(positionals))
 	}
 	subcommand, ok := configSubcommand(positionals[0])
 	if !ok {
-		return usageError("unknown config subcommand %q; expected init, show, or path", positionals[0])
+		return usageError("unknown config subcommand %q; expected show or path", positionals[0])
 	}
 	invocation.Command = subcommand
-	if set["force"] {
-		invocation.ConfigForce = values.force
-	}
-	if invocation.ConfigForce && subcommand != CommandConfigInit {
-		return usageError("--force is only valid with %q", "lgc config init")
-	}
 	return nil
 }

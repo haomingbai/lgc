@@ -289,27 +289,6 @@ func (g *Generator) generateProblem(
 	return nil
 }
 
-func (g *Generator) generateConfigInit(
-	invocation arguments.Invocation,
-	cfg configuration.Configuration,
-	bundle *ExecutionResources,
-) error {
-	path, err := resolveConfigPath(cfg.Path)
-	if err != nil {
-		return err
-	}
-	content, err := configuration.Encode(configuration.DefaultFile(g.registry))
-	if err != nil {
-		return err
-	}
-	bundle.ConfigInit = &ConfigInitPlan{
-		Path:    path,
-		Force:   invocation.ConfigForce,
-		Content: content,
-	}
-	return nil
-}
-
 func generateConfigShow(
 	cfg configuration.Configuration,
 	bundle *ExecutionResources,

@@ -160,15 +160,15 @@ func (r *Reader) Read(
 	}
 
 	file := DefaultFile(r.catalog)
-	skipLoad := invocation.Command == arguments.CommandConfigInit ||
-		invocation.Command == arguments.CommandConfigPath
-	if !skipLoad {
+	if invocation.Command != arguments.CommandConfigPath {
 		loaded, found, err := loadFile(resolvedPath, invocation.ConfigPathSet, r.catalog)
 		if err != nil {
 			return Configuration{}, err
 		}
 		if found {
 			file = loaded
+		} else if err := writeDefaultFile(resolvedPath, file); err != nil {
+			return Configuration{}, err
 		}
 	}
 
@@ -191,8 +191,8 @@ func DefaultPath() (string, error) {
 	return path, nil
 }
 
-// DefaultFile returns the configuration written by "config init". When catalog
-// is non-nil, registered provider defaults populate PluginConfig.
+// DefaultFile returns the built-in configuration document for catalog. When
+// catalog is non-nil, registered provider defaults populate PluginConfig.
 func DefaultFile(catalog ProviderCatalog) File {
 	var pluginConfigs map[string]port.ProviderConfig
 	if catalog != nil {
@@ -233,7 +233,7 @@ func defaultConfiguration(catalog ProviderCatalog) Configuration {
 	}
 }
 
-// Encode renders a configuration document for "config init" and "config show".
+// Encode renders a configuration document for persistence and testing.
 func Encode(file File) ([]byte, error) {
 	encoded, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {

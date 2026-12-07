@@ -35,10 +35,6 @@ func TestCoverageWriteTextLoginAndLogout(t *testing.T) {
 }
 
 func TestCoverageWriteTextConfigPathAndVersion(t *testing.T) {
-	if text := covExecutorRender(configInitData{Path: "/tmp/config.json"}); text !=
-		"Wrote the default configuration to /tmp/config.json\n" {
-		t.Fatalf("config init text = %q", text)
-	}
 	if text := covExecutorRender(configPathData{Path: "/tmp/config.json"}); text !=
 		"/tmp/config.json\n" {
 		t.Fatalf("config path text = %q", text)

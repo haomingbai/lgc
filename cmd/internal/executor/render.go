@@ -26,8 +26,6 @@ func (e *Executor) writeText(data any) {
 		renderSubmit(out, value)
 	case problemData:
 		renderProblem(out, value)
-	case configInitData:
-		fmt.Fprintf(out, "Wrote the default configuration to %s\n", value.Path)
 	case configPathData:
 		fmt.Fprintln(out, value.Path)
 	case helpData:

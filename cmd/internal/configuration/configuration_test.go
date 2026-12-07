@@ -229,10 +229,13 @@ func decodeStringValue(t *testing.T, providerConfig port.ProviderConfig, key str
 	return value
 }
 
-func TestReadUsesDefaultsWhenDefaultFileIsMissing(t *testing.T) {
+func TestReadUsesDefaultsAndWritesDefaultFileWhenMissing(t *testing.T) {
 	environment := isolateEnvironment(t)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
-		Command: arguments.CommandLogin,
+		Command:       arguments.CommandLogin,
+		Account:       "cli-account",
+		AccountSet:    true,
+		CaptchaAPIKey: "cli-secret",
 	})
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
@@ -264,6 +267,22 @@ func TestReadUsesDefaultsWhenDefaultFileIsMissing(t *testing.T) {
 	}
 	if configurationValue.Raw == nil {
 		t.Fatal("Raw configuration is nil")
+	}
+
+	writtenPath := filepath.Join(environment.expectedConfigDirectory(), "config.json")
+	info, err := os.Stat(writtenPath)
+	if err != nil {
+		t.Fatalf("stat auto-initialized configuration: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("auto-initialized mode = %o, want 600", info.Mode().Perm())
+	}
+	written, err := os.ReadFile(writtenPath)
+	if err != nil {
+		t.Fatalf("read auto-initialized configuration: %v", err)
+	}
+	if strings.Contains(string(written), "cli-account") || strings.Contains(string(written), "cli-secret") {
+		t.Fatalf("auto-initialized configuration persisted CLI overrides:\n%s", written)
 	}
 }
 

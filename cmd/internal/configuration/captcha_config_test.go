@@ -522,3 +522,67 @@ func TestSingleCommandProviderAndRoundRobinEndpointRejected(t *testing.T) {
 		t.Fatalf("round_robin endpoint err = %v, want ErrUsage", err)
 	}
 }
+
+func TestCLIProviderOverridesConfigRoundRobinAndCommandInRoundRobin(t *testing.T) {
+	isolateEnvironment(t)
+	path := writeConfigurationFile(t, `{
+		"captcha_strategy": "round_robin",
+		"captcha_providers": ["lgc.captcha.ocr", "lgc.captcha.multimodal"]
+	}`)
+
+	// Explicit --captcha-provider without --captcha-strategy switches back to single.
+	cfg, err := readConfiguration(t, arguments.Invocation{
+		Command:            arguments.CommandLogin,
+		ConfigPath:         path,
+		ConfigPathSet:      true,
+		CaptchaProvider:    CommandCaptchaProviderID,
+		CaptchaProviderSet: true,
+		CaptchaCommand:     "/bin/true",
+		CaptchaCommandSet:  true,
+		CaptchaArgs:        []string{"{image}"},
+		CaptchaArgsSet:     true,
+	})
+	if err != nil {
+		t.Fatalf("Read with --captcha-provider override: %v", err)
+	}
+	if cfg.CaptchaStrategy != CaptchaStrategySingle {
+		t.Fatalf("CaptchaStrategy = %q, want %q", cfg.CaptchaStrategy, CaptchaStrategySingle)
+	}
+	if cfg.Plugins.Captcha != CommandCaptchaProviderID {
+		t.Fatalf("Plugins.Captcha = %q, want %q", cfg.Plugins.Captcha, CommandCaptchaProviderID)
+	}
+
+	// Command flags are allowed when round_robin includes lgc.captcha.command.
+	rrPath := writeConfigurationFile(t, `{
+		"captcha_strategy": "round_robin",
+		"captcha_providers": ["lgc.captcha.command", "lgc.captcha.ocr"]
+	}`)
+	cfg, err = readConfiguration(t, arguments.Invocation{
+		Command:           arguments.CommandLogin,
+		ConfigPath:        rrPath,
+		ConfigPathSet:     true,
+		CaptchaCommand:    "/bin/true",
+		CaptchaCommandSet: true,
+		CaptchaArgs:       []string{"{image}"},
+		CaptchaArgsSet:    true,
+	})
+	if err != nil {
+		t.Fatalf("Read with command in round_robin: %v", err)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[CommandCaptchaProviderID], "executable"); got != "/bin/true" {
+		t.Fatalf("command executable = %q, want /bin/true", got)
+	}
+
+	// Command flags remain rejected when round_robin does not include lgc.captcha.command.
+	if _, err := readConfiguration(t, arguments.Invocation{
+		Command:           arguments.CommandLogin,
+		ConfigPath:        path,
+		ConfigPathSet:     true,
+		CaptchaCommand:    "/bin/true",
+		CaptchaCommandSet: true,
+		CaptchaArgs:       []string{"{image}"},
+		CaptchaArgsSet:    true,
+	}); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("command flag without command provider in round_robin err = %v, want ErrUsage", err)
+	}
+}

@@ -102,9 +102,9 @@ func TestCoverageRunWithStreamsJSONErrorEnvelopes(t *testing.T) {
 				wantCommand: "submit",
 			},
 			{
-				name:        "config init unknown flag",
-				args:        []string{"config", "init", "--unknown-flag", "--json"},
-				wantCommand: "config init",
+				name:        "config show unknown flag",
+				args:        []string{"config", "show", "--unknown-flag", "--json"},
+				wantCommand: "config show",
 			},
 			{
 				name:        "config bogus subcommand",

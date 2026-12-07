@@ -195,9 +195,9 @@ func TestCoverageVersionAndConfigGrammars(t *testing.T) {
 	coverageCLIUsageErrorMatching(t, "does not accept positional arguments", "version", "extra")
 	coverageCLIUsageErrorMatching(t, "accepts one subcommand", "config", "show", "path")
 
-	initCommand := readInvocation(t, "config", "init", "--force")
-	if initCommand.Command != CommandConfigInit || !initCommand.ConfigForce {
-		t.Fatalf("config init command = %q force=%v", initCommand.Command, initCommand.ConfigForce)
+	showCommand := readInvocation(t, "config", "show")
+	if showCommand.Command != CommandConfigShow {
+		t.Fatalf("config show command = %q", showCommand.Command)
 	}
-	coverageCLIUsageErrorMatching(t, "requires a subcommand", "config", "--force")
+	coverageCLIUsageErrorMatching(t, "requires a subcommand", "config", "--json")
 }

@@ -28,7 +28,7 @@ The CLI exposes:
 - `submit`, which submits source code and optionally waits for the judge result;
 - `problem`, which fetches metadata and statement content anonymously or with a
   saved session;
-- `config init|show|path`, `help`, and `version`.
+- `config show|path`, `help`, and `version`.
 
 The reusable library also contains the problem loader used by `problem`, the
 runtime catalog, the submission builder and executor, and the judge observer.

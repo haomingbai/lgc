@@ -26,7 +26,6 @@ const (
 	CommandLogout     = "logout"
 	CommandSubmit     = "submit"
 	CommandProblem    = "problem"
-	CommandConfigInit = "config init"
 	CommandConfigShow = "config show"
 	CommandConfigPath = "config path"
 	CommandHelp       = "help"
@@ -79,13 +78,6 @@ type ProblemPlan struct {
 	Loader    port.ProblemLoader
 }
 
-// ConfigInitPlan carries pre-resolved inputs for "lgc config init".
-type ConfigInitPlan struct {
-	Path    string
-	Force   bool
-	Content []byte
-}
-
 // ConfigShowPlan carries pre-rendered effective config for "lgc config show".
 type ConfigShowPlan struct {
 	Content []byte
@@ -112,7 +104,6 @@ type ExecutionResources struct {
 	Logout     *LogoutPlan
 	Submit     *SubmitPlan
 	Problem    *ProblemPlan
-	ConfigInit *ConfigInitPlan
 	ConfigShow *ConfigShowPlan
 	ConfigPath *ConfigPathPlan
 	Help       *HelpPlan
@@ -217,8 +208,6 @@ func (g *Generator) populateBundle(
 		return g.generateSubmit(ctx, invocation, cfg, bundle)
 	case arguments.CommandProblem:
 		return g.generateProblem(ctx, invocation, cfg, bundle)
-	case arguments.CommandConfigInit:
-		return g.generateConfigInit(invocation, cfg, bundle)
 	case arguments.CommandConfigShow:
 		return generateConfigShow(cfg, bundle)
 	case arguments.CommandConfigPath:

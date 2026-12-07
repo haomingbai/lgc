@@ -53,11 +53,12 @@ The wire protocol is owned by this plugin. The common library depends only on
 | `prompt` | Optional fixed instruction; an empty value uses the built-in prompt |
 
 A non-empty `api_key` is required when opening the solver (`NewSolver`), while
-`ValidateConfig` allows an empty default placeholder so `config init`,
-`config show`, and non-CAPTCHA commands succeed before an API key is configured.
+`ValidateConfig` allows an empty default placeholder so automatic default
+configuration initialization, `config show`, and non-CAPTCHA commands succeed
+before an API key is configured.
 The plugin does not read environment variables for API keys.
 
-The generated `config init` document populates default settings for
+The generated default configuration document populates default settings for
 `lgc.captcha.multimodal` using `base_url: "https://api.deepseek.com"`,
 `api: "chat_completions"`, `model: "deepseek-flash"`, and `api_key: ""` (while
 `plugins.captcha` defaults to `lgc.captcha.ocr`). Change `base_url` (or

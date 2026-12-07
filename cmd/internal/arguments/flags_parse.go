@@ -9,7 +9,7 @@ import (
 )
 
 // DetectCommand returns the best-effort command name (such as "submit" or
-// "config init") from raw arguments, even when full argument parsing fails.
+// "config show") from raw arguments, even when full argument parsing fails.
 // Known value-taking flags skip their option values; unknown or non-command
 // positionals return "".
 func DetectCommand(argv []string) string {

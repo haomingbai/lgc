@@ -25,10 +25,14 @@ Verify the binary:
 
 ## Quick start
 
-1. **Generate the default configuration file:**
+1. **Inspect or auto-create the default configuration file:**
+
+   Running any configuration-backed command (such as `config show`, `login`,
+   `problem`, or `submit`) silently writes the default `config.json` when the
+   default file does not yet exist:
 
    ```sh
-   ./lgc config init
+   ./lgc config show
    ```
 
 2. **Export the login password and log in:**
@@ -73,18 +77,16 @@ snapshots:
 | macOS | `~/Library/Application Support/lgc/config.json` | `~/Library/Application Support/lgc/sessions` |
 | Windows | `%AppData%\lgc\config.json` | `%LOCALAPPDATA%\lgc\sessions` (falls back to `%USERPROFILE%\AppData\Local` or `%AppData%`) |
 
-Inspect or initialize configuration with:
+Inspect configuration with:
 
 ```sh
 ./lgc config path          # Print resolved config file path
-./lgc config init          # Write built-in defaults (refuses overwrite without --force)
-./lgc config init --force  # Overwrite existing config file
 ./lgc config show          # Print effective non-secret config as JSON (redacts api_key)
 ```
 
 Use `-c` / `--config <path>` on any command to point to a custom file. A
-missing explicit file is a usage error; a missing default file falls back to
-built-in defaults.
+missing explicit file is a usage error; a missing default file is silently
+initialized with built-in defaults on first use.
 
 ### Precedence
 
@@ -294,7 +296,6 @@ positional arguments. Short flags:
 - `-o` / `--o2`
 - `-n` / `--no-wait`
 - `-r` / `--raw`
-- `-f` / `--force`
 
 ### `login`
 

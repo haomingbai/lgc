@@ -3,6 +3,7 @@ package configuration
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
@@ -38,6 +39,10 @@ func applyGeneralOverrides(file *File, invocation arguments.Invocation) {
 	}
 	if invocation.CaptchaStrategySet {
 		file.CaptchaStrategy = invocation.CaptchaStrategy
+	} else if invocation.CaptchaProviderSet {
+		// An explicit --captcha-provider overrides a config-file round_robin
+		// strategy unless --captcha-strategy was also supplied.
+		file.CaptchaStrategy = CaptchaStrategySingle
 	}
 	if invocation.CaptchaProvidersSet {
 		file.CaptchaProviders = append([]string(nil), invocation.CaptchaProviders...)
@@ -70,7 +75,7 @@ func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 
 	captchaProvider := file.Plugins.Captcha
 	isRoundRobin := strings.TrimSpace(file.CaptchaStrategy) == CaptchaStrategyRoundRobin
-	if commandOverrides && captchaProvider != CommandCaptchaProviderID {
+	if commandOverrides && !hasActiveCaptchaProvider(file, isRoundRobin, CommandCaptchaProviderID) {
 		return usageError(
 			"--captcha-command and --captcha-arg require CAPTCHA provider %q",
 			CommandCaptchaProviderID,
@@ -146,6 +151,20 @@ func isAPICaptchaProvider(id string) bool {
 	return id == DefaultCaptchaProviderID || id == MultimodalCaptchaProviderID
 }
 
+func hasActiveCaptchaProvider(file *File, isRoundRobin bool, target string) bool {
+	if !isRoundRobin {
+		return file.Plugins.Captcha == target
+	}
+	return slices.Contains(effectiveRoundRobinProviders(file), target)
+}
+
+func effectiveRoundRobinProviders(file *File) []string {
+	if len(file.CaptchaProviders) == 0 {
+		return []string{DefaultCaptchaProviderID, MultimodalCaptchaProviderID}
+	}
+	return file.CaptchaProviders
+}
+
 func resolveCaptchaAPIKeyTargets(file *File, isRoundRobin bool) ([]string, error) {
 	if !isRoundRobin {
 		if !isAPICaptchaProvider(file.Plugins.Captcha) {
@@ -158,10 +177,7 @@ func resolveCaptchaAPIKeyTargets(file *File, isRoundRobin bool) ([]string, error
 		return []string{file.Plugins.Captcha}, nil
 	}
 
-	providers := file.CaptchaProviders
-	if len(providers) == 0 {
-		providers = []string{DefaultCaptchaProviderID, MultimodalCaptchaProviderID}
-	}
+	providers := effectiveRoundRobinProviders(file)
 	var targets []string
 	seen := make(map[string]struct{}, len(providers))
 	for _, providerID := range providers {

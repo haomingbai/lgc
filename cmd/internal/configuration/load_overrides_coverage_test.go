@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -301,10 +303,48 @@ func TestCoverageReadWithExplicitSessionDirAndNilCatalog(t *testing.T) {
 	if configurationValue.SessionDir != environment.stateDirectory+"/custom" {
 		t.Fatalf("session dir = %q", configurationValue.SessionDir)
 	}
-	// A missing default file is not an error, and a nil catalog works cleanly.
+	// A missing default file is silently initialized, and a nil catalog works cleanly.
 	if _, err := NewReader(nil).Read(context.Background(), arguments.Invocation{
 		Command: arguments.CommandLogin,
 	}); err != nil {
 		t.Fatalf("nil catalog read: %v", err)
+	}
+}
+
+func TestCoverageWriteDefaultFileErrors(t *testing.T) {
+	if err := writeDefaultFile(filepath.Join(t.TempDir(), "config.json"), File{
+		PluginConfig: map[string]port.ProviderConfig{
+			"bad": {"x": json.RawMessage(`{`)},
+		},
+	}); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("encode error = %v, want ErrUsage", err)
+	}
+
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	if err := writeDefaultFile(filepath.Join(blocker, "config.json"), File{Profile: "default"}); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("mkdir error = %v, want ErrUsage", err)
+	}
+
+	existing := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(existing, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write existing: %v", err)
+	}
+	if err := writeDefaultFile(existing, File{Profile: "default"}); err != nil {
+		t.Fatalf("existing file should succeed idempotently: %v", err)
+	}
+
+	if runtime.GOOS == "linux" {
+		if err := writeDefaultFile("/proc/self/nonexistent-lgc-config.json", File{Profile: "default"}); !errors.Is(err, domain.ErrUsage) {
+			t.Fatalf("open error = %v, want ErrUsage", err)
+		}
+		t.Setenv("XDG_CONFIG_HOME", "/proc/self/nonexistent-lgc-dir")
+		if _, err := NewReader(newFakeCatalog()).Read(context.Background(), arguments.Invocation{
+			Command: arguments.CommandLogin,
+		}); !errors.Is(err, domain.ErrUsage) {
+			t.Fatalf("unwritable default config dir error = %v, want ErrUsage", err)
+		}
 	}
 }

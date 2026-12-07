@@ -120,12 +120,6 @@ type problemData struct {
 	TotalAccepted   int                 `json:"total_accepted,omitempty"`
 }
 
-// configInitData is the result of writing the default configuration.
-type configInitData struct {
-	Path    string `json:"path"`
-	Created bool   `json:"created"`
-}
-
 // configPathData is the resolved configuration path.
 type configPathData struct {
 	Path string `json:"path"`

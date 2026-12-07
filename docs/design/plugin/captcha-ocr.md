@@ -5,7 +5,7 @@
 Provider ID: `lgc.captcha.ocr`
 
 The provider sends one challenge image to a configured remote OCR API backend
-and returns one CAPTCHA answer. It is the generated default in `config init`
+and returns one CAPTCHA answer. It is the generated default provider
 and is intended for deployments where remote image egress and an API credential
 are acceptable.
 
@@ -43,8 +43,9 @@ The wire protocol is owned by this plugin. The common library depends only on
 | `max_transport_retries` | Non-negative bound for transient failures; default 0 in the provider, 1 in the generated configuration, maximum 10 |
 
 A non-empty `api_key` is required when opening the solver (`NewSolver`), while
-`ValidateConfig` allows an empty default placeholder so `config init`,
-`config show`, and non-CAPTCHA commands succeed before an API key is configured.
+`ValidateConfig` allows an empty default placeholder so automatic default
+configuration initialization, `config show`, and non-CAPTCHA commands succeed
+before an API key is configured.
 The plugin does not read environment variables for API keys.
 
 ## Internal client seam

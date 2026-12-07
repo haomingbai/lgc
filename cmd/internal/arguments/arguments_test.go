@@ -155,7 +155,7 @@ func TestReadShortOptionsBeforeCommandAndAttachedValue(t *testing.T) {
 }
 
 func TestReadRejectsFlagsOutsideSelectedCommand(t *testing.T) {
-	readUsageError(t, "login", "--force")
+	readUsageError(t, "login", "--unknown-flag")
 	readUsageError(t, "problem", "--lang", "C++20", "P1001")
 	readUsageError(t, "submit", "P1001", "--raw", "--code", "x")
 	// Single-hyphen long names are not supported.
@@ -238,13 +238,6 @@ func TestReadProblemCommand(t *testing.T) {
 }
 
 func TestReadConfigSubcommands(t *testing.T) {
-	invocation := readInvocation(t, "config", "init", "--force")
-	if invocation.Command != CommandConfigInit {
-		t.Fatalf("command = %q, want %q", invocation.Command, CommandConfigInit)
-	}
-	if !invocation.ConfigForce {
-		t.Fatal("--force was not recorded")
-	}
 	if command := readInvocation(t, "config", "show").Command; command != CommandConfigShow {
 		t.Fatalf("command = %q", command)
 	}
@@ -252,6 +245,7 @@ func TestReadConfigSubcommands(t *testing.T) {
 		t.Fatalf("command = %q", command)
 	}
 	readUsageError(t, "config")
+	readUsageError(t, "config", "init")
 	readUsageError(t, "config", "unknown")
 	readUsageError(t, "config", "show", "--force")
 }
@@ -265,9 +259,9 @@ func TestReadHelpRequests(t *testing.T) {
 	if invocation.Command != CommandHelp || invocation.HelpTopic != CommandSubmit {
 		t.Fatalf("submit --help command = %q topic = %q", invocation.Command, invocation.HelpTopic)
 	}
-	invocation = readInvocation(t, "config", "init", "--help")
-	if invocation.Command != CommandHelp || invocation.HelpTopic != CommandConfigInit {
-		t.Fatalf("config init --help command = %q topic = %q", invocation.Command, invocation.HelpTopic)
+	invocation = readInvocation(t, "config", "show", "--help")
+	if invocation.Command != CommandHelp || invocation.HelpTopic != CommandConfigShow {
+		t.Fatalf("config show --help command = %q topic = %q", invocation.Command, invocation.HelpTopic)
 	}
 	invocation = readInvocation(t, "--help")
 	if invocation.Command != CommandHelp || invocation.HelpTopic != "" {
@@ -300,10 +294,10 @@ func TestDetectCommand(t *testing.T) {
 		{name: "unknown command", argv: []string{"--json", "bogus"}, want: ""},
 		{name: "problem with invalid id", argv: []string{"problem", "P1001 ", "--json"}, want: "problem"},
 		{name: "submit with unknown flag", argv: []string{"submit", "--unknown-flag", "--json"}, want: "submit"},
-		{name: "config init with unknown flag", argv: []string{"config", "init", "--unknown-flag", "--json"}, want: "config init"},
+		{name: "config show with unknown flag", argv: []string{"config", "show", "--unknown-flag", "--json"}, want: "config show"},
 		{name: "config show", argv: []string{"config", "show", "--bad"}, want: "config show"},
 		{name: "config path", argv: []string{"config", "path", "--bad"}, want: "config path"},
-		{name: "config with interleaved flag", argv: []string{"config", "--force", "init", "--unknown"}, want: "config init"},
+		{name: "config with interleaved flag", argv: []string{"config", "--json", "show", "--unknown"}, want: "config show"},
 		{name: "config with bogus subcommand", argv: []string{"config", "bogus", "--json"}, want: "config"},
 		{name: "bare config", argv: []string{"config", "--json"}, want: "config"},
 		{name: "skips long flag value", argv: []string{"--config", "problem", "login", "--bad", "--json"}, want: "login"},
@@ -312,7 +306,7 @@ func TestDetectCommand(t *testing.T) {
 		{name: "skips clustered short flag value", argv: []string{"-jc", "problem", "login", "--bad"}, want: "login"},
 		{name: "skips attached short flag value", argv: []string{"-cproblem", "login", "--bad"}, want: "login"},
 		{name: "skips single dash long option", argv: []string{"-json", "problem", "P1001"}, want: "problem"},
-		{name: "double dash treats remaining tokens as positionals", argv: []string{"--", "config", "init"}, want: "config init"},
+		{name: "double dash treats remaining tokens as positionals", argv: []string{"--", "config", "show"}, want: "config show"},
 		{name: "double dash before flag-like positional", argv: []string{"--", "--json"}, want: ""},
 		{name: "single hyphen positional", argv: []string{"-"}, want: ""},
 	}

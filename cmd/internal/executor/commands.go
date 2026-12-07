@@ -4,11 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/haomingbai/lgc/cmd/internal/resources"
@@ -29,8 +25,6 @@ func (e *Executor) run(
 		return e.submit(ctx, bundle)
 	case resources.CommandProblem:
 		return e.problem(ctx, bundle)
-	case resources.CommandConfigInit:
-		return e.configInit(bundle)
 	case resources.CommandConfigShow:
 		return e.configShow(bundle)
 	case resources.CommandConfigPath:
@@ -121,89 +115,6 @@ func (e *Executor) problem(
 		return nil, err
 	}
 	return problemDataFrom(loaded), nil
-}
-
-func (e *Executor) configInit(
-	bundle *resources.ExecutionResources,
-) (any, error) {
-	plan := bundle.ConfigInit
-	if plan == nil || plan.Path == "" {
-		return nil, internalError("config init resources are incomplete")
-	}
-	if info, err := os.Stat(plan.Path); err == nil && info.IsDir() {
-		return nil, usageError("configuration path is a directory: %s", plan.Path)
-	}
-	if err := os.MkdirAll(filepath.Dir(plan.Path), 0o700); err != nil {
-		return nil, domain.Wrap(domain.ErrUsage, "create configuration directory", err)
-	}
-
-	var err error
-	if plan.Force {
-		err = writeConfigAtomic(plan.Path, plan.Content)
-	} else {
-		err = writeConfigExclusive(plan.Path, plan.Content)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return configInitData{Path: plan.Path, Created: true}, nil
-}
-
-func writeConfigExclusive(path string, content []byte) error {
-	fileHandle, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return usageError(
-				"configuration file already exists: %s (use --force to overwrite)",
-				path,
-			)
-		}
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	if _, err := fileHandle.Write(content); err != nil {
-		_ = fileHandle.Close()
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	if err := fileHandle.Close(); err != nil {
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	return nil
-}
-
-func writeConfigAtomic(path string, content []byte) error {
-	directory := filepath.Dir(path)
-	temporary, err := os.CreateTemp(directory, ".config.tmp-*")
-	if err != nil {
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	temporaryPath := temporary.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(temporaryPath)
-		}
-	}()
-
-	if err := temporary.Chmod(0o600); err != nil {
-		_ = temporary.Close()
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	if _, err := temporary.Write(content); err != nil {
-		_ = temporary.Close()
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return domain.Wrap(domain.ErrUsage, "write configuration", err)
-	}
-	committed = true
-	return nil
 }
 
 func (e *Executor) configShow(

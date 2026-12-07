@@ -61,24 +61,19 @@ func TestInvalidDurationIsRejected(t *testing.T) {
 	}
 }
 
-func TestConfigInitAndPathDoNotReadExistingFile(t *testing.T) {
+func TestConfigPathDoesNotReadExistingFile(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `not json`)
-	for _, command := range []arguments.Command{
-		arguments.CommandConfigInit,
-		arguments.CommandConfigPath,
-	} {
-		configurationValue, err := readConfiguration(t, arguments.Invocation{
-			Command:       command,
-			ConfigPath:    path,
-			ConfigPathSet: true,
-		})
-		if err != nil {
-			t.Fatalf("%s returned error: %v", command, err)
-		}
-		if configurationValue.Path != path {
-			t.Fatalf("%s path = %q", command, configurationValue.Path)
-		}
+	configurationValue, err := readConfiguration(t, arguments.Invocation{
+		Command:       arguments.CommandConfigPath,
+		ConfigPath:    path,
+		ConfigPathSet: true,
+	})
+	if err != nil {
+		t.Fatalf("config path returned error: %v", err)
+	}
+	if configurationValue.Path != path {
+		t.Fatalf("config path = %q", configurationValue.Path)
 	}
 }
 

@@ -171,7 +171,6 @@ func TestGenerateStaticCommands(t *testing.T) {
 	for _, command := range []arguments.Command{
 		arguments.CommandHelp,
 		arguments.CommandVersion,
-		arguments.CommandConfigInit,
 		arguments.CommandConfigShow,
 		arguments.CommandConfigPath,
 	} {

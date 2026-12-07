@@ -81,9 +81,10 @@ bundled set during validation and resource generation.
 
 An explicitly selected file that cannot be read or validated is an error. The
 configuration reader does not hide that error by silently falling back to a
-default file. A missing default file means built-in defaults. `help` and
-`version` never touch configuration storage. `config init` and `config path`
-resolve the path but do not read an existing file; `config show` does read it.
+default file. A missing default file is silently initialized with built-in
+defaults. `help` and `version` never touch configuration storage. `config path`
+resolves the path without reading or creating a file; `config show` loads and
+displays the effective configuration.
 
 ### Resource generator
 
@@ -197,8 +198,7 @@ it is not exported as library API.
 | `logout` | saved profile selection | global options | deleted snapshot (idempotent) |
 | `submit` | problem ID, language, one source input, saved profile | O2 request, wait control, JSON output | RID and final or pending judge result |
 | `problem` | problem ID | saved profile when available, raw/JSON output | problem metadata and statement |
-| `config init` | none | explicit path, `--force` | default JSON configuration |
-| `config show` | loadable configuration (or defaults) | global options | effective non-secret configuration |
+| `config show` | loadable configuration (or auto-initialized defaults) | global options | effective non-secret configuration |
 | `config path` | none | explicit path | resolved configuration path |
 | `help` | optional command topic | none | usage text |
 | `version` | none | `--json` | version text or JSON result |
@@ -256,13 +256,12 @@ incompatible with the selected provider/strategy is a usage error.
 | `logout` | no command-specific options |
 | `submit` | positional `<pid>` or `-p`, `--problem <pid>`; exactly one of `-s`, `--source <file>`, `--code <string>`, `--stdin`; `-l`, `--lang <id-or-name>`; `-o`, `--o2`; `-n`, `--no-wait` |
 | `problem` | positional `<pid>` or `-p`, `--problem <pid>`; `-r`, `--raw` |
-| `config init` | `-f`, `--force` |
 | `config show` | no command-specific options |
 | `config path` | no command-specific options |
-| `help` | optional topic: a command name or `config init|show|path` |
+| `help` | optional topic: a command name or `config show|path` |
 | `version` | no command-specific options |
 
-`--force` is rejected for any `config` subcommand other than `init`. A problem
+A problem
 identifier is limited to letters, digits, `_`, `-`, and `.`; surrounding
 whitespace and other characters are rejected.
 
@@ -318,15 +317,14 @@ not configuration. Relative `XDG_CONFIG_HOME` and `XDG_STATE_HOME` values are
 invalid and ignored per the XDG Base Directory specification. Windows
 configuration uses roaming AppData, while session snapshots use local AppData.
 
-- A missing default file is not an error; built-in defaults apply.
+- When the default file is missing, built-in defaults are silently written to it
+  with mode `0600` and parent directories with mode `0700` on Unix. On Windows
+  the per-user AppData profile ACL is the effective boundary because `os.Chmod`
+  has limited semantics there.
 - A missing explicitly selected file is a usage error.
 - Unknown fields anywhere in the top-level document are rejected.
 - Only one JSON value is accepted; trailing data is rejected.
 - Durations use Go syntax such as `"30s"` or `"3m"` and must be positive.
-- `config init` writes a new file with mode `0600` and creates its parent
-  directories with mode `0700` on Unix. It refuses to overwrite without
-  `--force`. On Windows the per-user AppData profile ACL is the effective
-  boundary because `os.Chmod` has limited semantics there.
 
 ### Schema
 
@@ -607,10 +605,8 @@ statements with no content.
 
 ## `config`, `help`, and `version`
 
-- `config init` writes the built-in defaults to the resolved path. An existing
-  file is not overwritten unless `--force` is supplied. The command does not
-  read the existing file first.
-- `config show` loads and validates configuration, applies explicit
+- `config show` ensures the default configuration file exists when no explicit
+  `--config` is passed, loads and validates configuration, applies explicit
   command-line overrides, resolves the session directory, merges provider
   defaults, and prints the effective non-secret document as JSON. It removes any
   `api_key` field. In text

@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -81,76 +79,6 @@ func TestExecuteConfigPath(t *testing.T) {
 	}
 	if strings.TrimSpace(stdout) != "/tmp/lgc/config.json" {
 		t.Fatalf("output = %q", stdout)
-	}
-}
-
-func TestExecuteConfigInit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nested", "config.json")
-	content := []byte("{\n  \"profile\": \"default\"\n}\n")
-	bundle := &resources.ExecutionResources{
-		Command: resources.CommandConfigInit,
-		ConfigInit: &resources.ConfigInitPlan{
-			Path:    path,
-			Content: content,
-		},
-	}
-	_, exitCode, stdout, stderr := executeBundle(t, bundle)
-	if exitCode != ExitSuccess {
-		t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
-	}
-	if !strings.Contains(stdout, path) {
-		t.Fatalf("output = %q", stdout)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat written configuration: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("configuration mode = %o, want 600", info.Mode().Perm())
-	}
-
-	// A second init without --force must fail with a usage category.
-	bundle = &resources.ExecutionResources{
-		Command: resources.CommandConfigInit,
-		ConfigInit: &resources.ConfigInitPlan{
-			Path:    path,
-			Content: content,
-		},
-	}
-	result, exitCode, _, stderr := executeBundle(t, bundle)
-	if exitCode != ExitUsage {
-		t.Fatalf("second init exit = %d, stderr = %s", exitCode, stderr)
-	}
-	if result.Error == nil || result.Error.Category != "usage" {
-		t.Fatalf("second init result = %+v", result)
-	}
-
-	// --force atomically overwrites the existing file with 0o600 permissions.
-	updated := []byte("{\n  \"profile\": \"updated\"\n}\n")
-	bundle = &resources.ExecutionResources{
-		Command: resources.CommandConfigInit,
-		ConfigInit: &resources.ConfigInitPlan{
-			Path:    path,
-			Force:   true,
-			Content: updated,
-		},
-	}
-	if _, exitCode, _, stderr := executeBundle(t, bundle); exitCode != ExitSuccess {
-		t.Fatalf("forced init exit = %d, stderr = %s", exitCode, stderr)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read overwritten config: %v", err)
-	}
-	if !bytes.Equal(got, updated) {
-		t.Fatalf("overwritten content = %q, want %q", got, updated)
-	}
-	info, err = os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat overwritten configuration: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("overwritten configuration mode = %o, want 600", info.Mode().Perm())
 	}
 }
 

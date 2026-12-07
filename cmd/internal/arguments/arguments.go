@@ -18,7 +18,6 @@ const (
 	CommandSubmit     Command = "submit"
 	CommandProblem    Command = "problem"
 	CommandConfig     Command = "config"
-	CommandConfigInit Command = "config init"
 	CommandConfigShow Command = "config show"
 	CommandConfigPath Command = "config path"
 	CommandHelp       Command = "help"
@@ -43,7 +42,6 @@ type Invocation struct {
 
 	ConfigPath    string
 	ConfigPathSet bool
-	ConfigForce   bool
 
 	OutputMode OutputMode
 
@@ -227,8 +225,6 @@ func resolveCommand(name string) (Command, bool) {
 
 func configSubcommand(name string) (Command, bool) {
 	switch name {
-	case "init":
-		return CommandConfigInit, true
 	case "show":
 		return CommandConfigShow, true
 	case "path":

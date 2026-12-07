@@ -53,8 +53,6 @@ type commandFlags struct {
 	noWait      bool
 
 	raw bool
-
-	force bool
 }
 
 // newCommandFlagSet builds the flag set for one command. Common flags are
@@ -79,9 +77,7 @@ func newCommandFlagSet(command Command) (*pflag.FlagSet, *commandFlags, error) {
 	case CommandProblem:
 		addProblemIDFlag(flagSet, values)
 		addProblemFlags(flagSet, values)
-	case CommandConfig, CommandConfigInit:
-		addForceFlag(flagSet, values)
-	case CommandConfigShow, CommandConfigPath, CommandHelp, CommandVersion:
+	case CommandConfig, CommandConfigShow, CommandConfigPath, CommandHelp, CommandVersion:
 		// These commands accept only common options.
 	default:
 		return nil, nil, usageError("unknown command %q", command)
@@ -103,7 +99,6 @@ func newParserFlagSet() (*pflag.FlagSet, *commandFlags) {
 	addProblemIDFlag(flagSet, values)
 	addSubmitFlags(flagSet, values)
 	addProblemFlags(flagSet, values)
-	addForceFlag(flagSet, values)
 	return flagSet, values
 }
 
@@ -159,8 +154,4 @@ func addSubmitFlags(flagSet *pflag.FlagSet, values *commandFlags) {
 
 func addProblemFlags(flagSet *pflag.FlagSet, values *commandFlags) {
 	flagSet.BoolVarP(&values.raw, "raw", "r", false, "emit the problem document as JSON")
-}
-
-func addForceFlag(flagSet *pflag.FlagSet, values *commandFlags) {
-	flagSet.BoolVarP(&values.force, "force", "f", false, "overwrite an existing configuration file")
 }

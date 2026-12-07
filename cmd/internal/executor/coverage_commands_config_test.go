@@ -3,114 +3,12 @@ package executor
 import (
 	"bytes"
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/haomingbai/lgc/cmd/internal/resources"
 	"github.com/haomingbai/lgc/lib/domain"
 )
-
-func TestCoverageConfigInitIncompletePlan(t *testing.T) {
-	bundle := &resources.ExecutionResources{
-		Command: resources.CommandConfigInit,
-	}
-	result, exitCode, _, _ := executeBundle(t, bundle)
-	if exitCode != ExitInternal {
-		t.Fatalf("exit = %d, want %d", exitCode, ExitInternal)
-	}
-	if result.Error == nil || result.Error.Category != "internal" {
-		t.Fatalf("result error = %+v", result.Error)
-	}
-}
-
-func TestCoverageConfigInitMkdirFailure(t *testing.T) {
-	blocker := filepath.Join(t.TempDir(), "blocker")
-	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
-		t.Fatalf("write blocker: %v", err)
-	}
-	bundle := &resources.ExecutionResources{
-		Command: resources.CommandConfigInit,
-		ConfigInit: &resources.ConfigInitPlan{
-			Path:    filepath.Join(blocker, "config.json"),
-			Content: []byte("{}\n"),
-		},
-	}
-	result, exitCode, _, stderr := executeBundle(t, bundle)
-	if exitCode != ExitUsage {
-		t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
-	}
-	if result.Error == nil || result.Error.Category != "usage" {
-		t.Fatalf("result error = %+v", result.Error)
-	}
-	if !strings.Contains(result.Error.Message, "create configuration directory") {
-		t.Fatalf("message = %q", result.Error.Message)
-	}
-}
-
-func TestCoverageConfigInitRejectsExistingDirectory(t *testing.T) {
-	parent := t.TempDir()
-	directory := filepath.Join(parent, "existing-directory")
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatalf("create directory: %v", err)
-	}
-	for _, force := range []bool{false, true} {
-		mode := "without_force"
-		if force {
-			mode = "with_force"
-		}
-		t.Run(mode, func(t *testing.T) {
-			bundle := &resources.ExecutionResources{
-				Command: resources.CommandConfigInit,
-				ConfigInit: &resources.ConfigInitPlan{
-					Path:    directory,
-					Force:   force,
-					Content: []byte("{}\n"),
-				},
-			}
-			result, exitCode, _, stderr := executeBundle(t, bundle)
-			if exitCode != ExitUsage {
-				t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
-			}
-			if result.Error == nil || result.Error.Category != "usage" {
-				t.Fatalf("result error = %+v", result.Error)
-			}
-			if !strings.Contains(result.Error.Message, "configuration path is a directory") {
-				t.Fatalf("message = %q", result.Error.Message)
-			}
-			entries, err := os.ReadDir(parent)
-			if err != nil {
-				t.Fatalf("read parent dir: %v", err)
-			}
-			if len(entries) != 1 || entries[0].Name() != "existing-directory" {
-				t.Fatalf("unexpected entries in parent dir: %+v", entries)
-			}
-		})
-	}
-}
-
-func TestCoverageConfigInitExclusiveOpenFailure(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("uses Linux /proc read-only path")
-	}
-	bundle := &resources.ExecutionResources{
-		Command: resources.CommandConfigInit,
-		ConfigInit: &resources.ConfigInitPlan{
-			Path:    "/proc/self/nonexistent-lgc-config.json",
-			Force:   false,
-			Content: []byte("{}\n"),
-		},
-	}
-	result, exitCode, _, _ := executeBundle(t, bundle)
-	if exitCode != ExitUsage {
-		t.Fatalf("exit = %d, want usage", exitCode)
-	}
-	if result.Error == nil || result.Error.Category != "usage" {
-		t.Fatalf("result error = %+v", result.Error)
-	}
-}
 
 func TestCoverageConfigPathIncompletePlan(t *testing.T) {
 	bundle := &resources.ExecutionResources{

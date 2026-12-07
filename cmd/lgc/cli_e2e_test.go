@@ -18,24 +18,26 @@ func TestCLIEndToEnd(t *testing.T) {
 	t.Setenv("HOME", homeDirectory)
 	t.Setenv("LGC_PASSWORD", "secret")
 
-	configPath := filepath.Join(configDirectory, "lgc", "config.json")
+	// Default configuration is silently written on first config-backed command.
+	defaultConfigPath := filepath.Join(configDirectory, "lgc", "config.json")
+	code, _, stderr := runCLI(t, nil, "config", "show", "--json")
+	if code != 0 {
+		t.Fatalf("config show exit = %d, stderr = %s", code, stderr)
+	}
+	if _, err := os.Stat(defaultConfigPath); err != nil {
+		t.Fatalf("config show did not silently initialize default config: %v", err)
+	}
+
+	// Removed config init subcommand is rejected as a usage error.
+	code, _, _ = runCLI(t, nil, "config", "init", "--json")
+	if code != 2 {
+		t.Fatalf("config init exit = %d, want 2", code)
+	}
+
+	configPath := filepath.Join(configDirectory, "lgc", "custom-config.json")
 	sessionDirectory := writeTestConfig(
 		t, fake.server.URL, configPath, "config-account-should-lose", "Python 3", "5s",
 	)
-
-	// config init writes a fresh file and refuses to overwrite it.
-	initPath := filepath.Join(configDirectory, "init.json")
-	code, _, stderr := runCLI(t, nil, "config", "init", "--config", initPath, "--json")
-	if code != 0 {
-		t.Fatalf("config init exit = %d, stderr = %s", code, stderr)
-	}
-	if _, err := os.Stat(initPath); err != nil {
-		t.Fatalf("config init did not write the file: %v", err)
-	}
-	code, _, _ = runCLI(t, nil, "config", "init", "--config", initPath, "--json")
-	if code != 2 {
-		t.Fatalf("second config init exit = %d, want 2", code)
-	}
 
 	// The CLI account must override the deliberately wrong configured account.
 	code, _, stderr = runCLI(t, nil, "login", "--config", configPath, "--account", "tester", "--json")

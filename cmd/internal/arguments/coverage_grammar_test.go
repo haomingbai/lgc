@@ -36,7 +36,6 @@ func TestCoverageHelpTopicResolution(t *testing.T) {
 		{"help submit", []string{"help", "submit"}, CommandSubmit},
 		{"help problem", []string{"help", "problem"}, CommandProblem},
 		{"help config", []string{"help", "config"}, CommandConfig},
-		{"help config init", []string{"help", "config", "init"}, CommandConfigInit},
 		{"help config show", []string{"help", "config", "show"}, CommandConfigShow},
 		{"help config path", []string{"help", "config", "path"}, CommandConfigPath},
 		{"help version", []string{"help", "version"}, CommandVersion},
@@ -67,7 +66,7 @@ func TestCoverageHelpTopicResolution(t *testing.T) {
 		args     []string
 		fragment string
 	}{
-		{"config three words", []string{"help", "config", "init", "extra"}, "unknown help topic"},
+		{"config three words", []string{"help", "config", "show", "extra"}, "unknown help topic"},
 		{"config unknown subcommand", []string{"help", "config", "bogus"}, "unknown help topic"},
 		{"extra topic word", []string{"help", "submit", "extra"}, "unknown help topic"},
 		{"unknown topic", []string{"help", "frobnicate"}, "unknown help topic"},
@@ -88,8 +87,7 @@ func TestCoverageHelpTextForEveryCommand(t *testing.T) {
 		{CommandLogout, "lgc logout [options]"},
 		{CommandSubmit, "lgc submit [options] <problem-id>"},
 		{CommandProblem, "lgc problem [options] <problem-id>"},
-		{CommandConfig, "lgc config <init|show|path> [options]"},
-		{CommandConfigInit, "lgc config init [options]"},
+		{CommandConfig, "lgc config <show|path> [options]"},
 		{CommandConfigShow, "lgc config show [options]"},
 		{CommandConfigPath, "lgc config path [options]"},
 		{CommandVersion, "lgc version [options]"},
@@ -178,7 +176,6 @@ func TestCoverageCommandFlagSetConstruction(t *testing.T) {
 		CommandSubmit,
 		CommandProblem,
 		CommandConfig,
-		CommandConfigInit,
 		CommandConfigShow,
 		CommandConfigPath,
 		CommandHelp,

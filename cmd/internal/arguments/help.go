@@ -15,7 +15,6 @@ Commands:
   logout            Delete a saved session snapshot
   submit            Submit source code and optionally wait for the result
   problem           Fetch and display a problem statement
-  config init       Write the default configuration file
   config show       Print the effective non-secret configuration
   config path       Print the resolved configuration path
   help              Show help for a command
@@ -81,13 +80,8 @@ func commandDescription(command Command) (string, string, bool) {
 				"A saved session is used when present; anonymous access is allowed.",
 			true
 	case CommandConfig:
-		return "lgc config <init|show|path> [options]",
-			"Inspect or create the LGC configuration.",
-			true
-	case CommandConfigInit:
-		return "lgc config init [options]",
-			"Write the default JSON configuration file.\n" +
-				"An existing file is not overwritten unless --force is given.",
+		return "lgc config <show|path> [options]",
+			"Inspect the LGC configuration.",
 			true
 	case CommandConfigShow:
 		return "lgc config show [options]",
