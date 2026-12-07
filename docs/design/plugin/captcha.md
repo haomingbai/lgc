@@ -104,7 +104,7 @@ provider:
       "base_url": "https://api.deepseek.com",
       "api": "deepseek",
       "purpose": "text_recognition",
-      "api_key_ref": "env:LGC_CAPTCHA_API_KEY",
+      "api_key": "<api-key>",
       "timeout": "60s"
     }
   }
@@ -124,15 +124,17 @@ selected explicitly:
       "base_url": "https://api.deepseek.com",
       "api": "chat_completions",
       "model": "<model-name>",
-      "api_key_ref": "env:<API_KEY_VARIABLE>",
+      "api_key": "<api-key>",
       "timeout": "60s"
     }
   }
 }
 ```
 
-Set `api_key` directly instead of `api_key_ref` to keep the credential in the
-configuration file; the host redacts it from `config show` output.
+Set `api_key` directly in `config.json` or override it on the command line with
+`--captcha-api-key`, `--captcha-ocr-api-key`, or
+`--captcha-multimodal-api-key`; the host redacts `api_key` from `config show`
+output.
 
 The external-command provider uses the same selection mechanism:
 
@@ -156,8 +158,8 @@ recognition program. A missing, invalid, or unreachable selected provider fails
 during resource generation or when the first challenge is solved.
 
 Provider configuration contains no Luogu password, session state, or CAPTCHA
-answer. Model API credentials are secret references resolved by the command
-host and passed only to the selected provider.
+answer. Remote CAPTCHA providers receive only their configured `api_key` and
+challenge image bytes.
 
 ## Lifecycle and concurrency
 

@@ -73,9 +73,9 @@ configuration file location is a command-line concern.
 
 The reader selects the explicit path from `Invocation.ConfigPath` when present.
 Otherwise, it uses `os.UserConfigDir()/lgc/config.json`. It loads and validates
-non-secret configuration, including the logical schema and the shape of
+configuration, including the logical schema and the shape of
 provider selectors. It does not inspect command operands, read source files,
-restore sessions, resolve secret environment references, or construct
+restore sessions, or construct
 providers. Concrete provider IDs and API compatibility are checked against the
 bundled set during validation and resource generation.
 
@@ -95,7 +95,6 @@ For the selected command, generation may:
 
 - receive the immutable typed registry of bundled providers;
 - check selected provider IDs and extension API versions;
-- resolve secret references such as `env:<NAME>` at construction time;
 - open selected process-scoped providers;
 - open the selected session store;
 - create a fresh session for `login`, or load and restore a session for
@@ -225,25 +224,25 @@ listed single-letter shorthand is equivalent.
 | `--captcha-command <path>` | Executable for `lgc.captcha.command`. |
 | `--captcha-arg <value>` | Argument for `lgc.captcha.command`; repeatable. Exactly one argument must be `{image}`. |
 | `--captcha-endpoint <url>` | Explicit endpoint URL for the selected API CAPTCHA provider (`lgc.captcha.ocr` or `lgc.captcha.multimodal`). |
-| `--captcha-api-key-env <name>` | Environment variable holding the API credential for the selected API CAPTCHA provider; stored as `env:<name>`. |
+| `--captcha-api-key <key>` | Plaintext API key for the selected API CAPTCHA provider. |
 | `--captcha-model <name>` | Model name for `lgc.captcha.multimodal` (alias of `--captcha-multimodal-model`). |
 | `--captcha-thinking` | Enable model thinking for `lgc.captcha.multimodal` (alias of `--captcha-multimodal-thinking`; sets a 4096-token output budget). |
 | `--captcha-ocr-base-url <url>` | Base URL for `lgc.captcha.ocr` (clears any configured explicit `endpoint`). |
 | `--captcha-ocr-api <name>` | OCR API backend for `lgc.captcha.ocr`: `deepseek`. |
 | `--captcha-ocr-purpose <mode>` | OCR purpose for `lgc.captcha.ocr`: `text_recognition` or `rich_layout_recognition`. |
-| `--captcha-ocr-api-key-env <name>` | Environment variable holding the API key for `lgc.captcha.ocr`. |
+| `--captcha-ocr-api-key <key>` | Plaintext API key for `lgc.captcha.ocr`. |
 | `--captcha-ocr-retries <n>` | Transport retry bound for `lgc.captcha.ocr`. |
 | `--captcha-multimodal-base-url <url>` | Base URL for `lgc.captcha.multimodal` (clears any configured explicit `endpoint`). |
 | `--captcha-multimodal-api <name>` | Multimodal API protocol: `chat_completions`, `responses`, or `anthropics`. |
 | `--captcha-multimodal-model <name>` | Model name for `lgc.captcha.multimodal`. |
-| `--captcha-multimodal-api-key-env <name>` | Environment variable holding the API key for `lgc.captcha.multimodal`. |
+| `--captcha-multimodal-api-key <key>` | Plaintext API key for `lgc.captcha.multimodal`. |
 | `--captcha-multimodal-thinking` | Enable model thinking for `lgc.captcha.multimodal` (sets a 4096-token output budget). |
 | `--captcha-multimodal-retries <n>` | Transport retry bound for `lgc.captcha.multimodal`. |
 | `-h`, `--help` | Show help, or help for the selected command. |
 
 The CAPTCHA option groups are provider-specific: `--captcha-command` and
 `--captcha-arg` require `lgc.captcha.command`; `--captcha-endpoint` and
-`--captcha-api-key-env` require `lgc.captcha.ocr` or `lgc.captcha.multimodal`;
+`--captcha-api-key` require `lgc.captcha.ocr` or `lgc.captcha.multimodal`;
 `--captcha-ocr-*` flags require `lgc.captcha.ocr` or `round_robin` strategy;
 `--captcha-model`, `--captcha-thinking`, and `--captcha-multimodal-*` flags
 require `lgc.captcha.multimodal` or `round_robin` strategy. Supplying a flag
@@ -370,7 +369,7 @@ explicitly:
       "base_url": "https://api.deepseek.com",
       "api": "deepseek",
       "purpose": "text_recognition",
-      "api_key_ref": "env:<API_KEY_VARIABLE>",
+      "api_key": "<api-key>",
       "timeout": "60s"
     }
   }
@@ -398,24 +397,21 @@ empty result is distinguishable from an omitted option. A partial
 `plugin_config.<id>` object is merged field by field over the built-in defaults
 for that provider rather than replacing the whole default object.
 
-### Secrets and provider configuration
+### API keys and provider configuration
 
-A secret may be stored literally in configuration as a convenience, but the
-`env:<NAME>` reference form remains the recommended option.
+Remote CAPTCHA providers accept plaintext API keys in configuration or via
+command-line overrides:
 
-- `plugin_config.<id>.api_key` may contain a literal API key. When both
-  `api_key` and `api_key_ref` are present, the literal key takes precedence and
-  no environment lookup is performed.
-- `plugin_config.<id>.api_key_ref` holds an `env:<NAME>` reference. The
-  resource generator resolves the selected CAPTCHA provider's references when
-  it opens that provider. A missing, empty, or invalid referenced variable
-  fails before network work with the plugin error category unless a literal
-  `api_key` is configured.
-- Resolved secrets are never written back to configuration. `config show`
-  removes any `api_key` field, whether literal or resolved, and does not
-  resolve `env:` references.
+- `plugin_config.<id>.api_key` holds the plaintext API key for remote CAPTCHA
+  providers (`lgc.captcha.ocr` and `lgc.captcha.multimodal`). The generated
+  default configuration includes `"api_key": ""` as a placeholder; opening the
+  provider for `login` or `submit` requires a non-empty key.
+- `--captcha-api-key`, `--captcha-ocr-api-key`, and
+  `--captcha-multimodal-api-key` override `api_key` for the current invocation.
+- `config show` always removes `api_key` from rendered output so API keys are
+  not printed to standard output.
 - Provider configuration is plain data. Providers do not read the main
-  configuration file or scan the process environment for unrelated secrets.
+  configuration file or scan the process environment for API keys.
 
 ## Startup order
 
@@ -617,7 +613,7 @@ statements with no content.
 - `config show` loads and validates configuration, applies explicit
   command-line overrides, resolves the session directory, merges provider
   defaults, and prints the effective non-secret document as JSON. It removes any
-  transient `api_key` field and leaves `env:` references unresolved. In text
+  `api_key` field. In text
   mode it prints the JSON document; with `--json` it is wrapped in the normal
   result envelope.
 - `config path` prints the resolved path without reading or creating a file.
@@ -628,7 +624,7 @@ statements with no content.
 
 Basic input validation happens during argument parsing. Configuration shape,
 provider selection, provider configuration, and duration validation happen
-before resource generation. Provider construction and secret resolution happen
+before resource generation. Provider construction happens
 during resource generation. No command repeats these checks in the executor.
 
 ## Result contract
@@ -737,8 +733,6 @@ The mapping is implemented by stable error category:
 - Context cancellation propagates to every network and provider operation.
   Selected providers and sessions close on all exit paths, and the bundle's
   close operation is idempotent.
-- Secret references are resolved only while generating selected resources and
-  never appear in the resolved configuration model.
 - `plugins.record_update` must be empty. Polling is the only observation path;
   pushed record updates are deferred.
 - No CAPTCHA recognition model is bundled. The command provider runs only a

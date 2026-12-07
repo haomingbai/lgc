@@ -254,7 +254,7 @@ and extension API version. Configuration is scoped to the provider:
       "base_url": "https://api.deepseek.com",
       "api": "deepseek",
       "purpose": "text_recognition",
-      "api_key_ref": "env:<API_KEY_VARIABLE>",
+      "api_key": "<api-key>",
       "timeout": "60s"
     }
   }
@@ -271,9 +271,9 @@ Rules:
 - A plugin receives only the configuration section addressed to its ID.
 - `plugins.record_update` must be empty in this build; a non-empty value is
   rejected rather than silently ignored.
-- A literal `api_key` may be configured as a convenience. Secret-bearing fields
-  otherwise use `env:<NAME>` references that the command host resolves only for
-  the selected provider.
+- Remote CAPTCHA providers accept a plaintext `api_key` in provider
+  configuration (or via CLI override); `config show` redacts `api_key` from
+  output.
 - Configuration is data, not an interface through which a provider reaches
   command internals.
 
@@ -333,7 +333,7 @@ new compatibility rules. It should not silently change the in-process ports.
 - The CAPTCHA plugin sees one image and returns one answer; it does not receive
   the password or authenticated session state. The command provider receives a
   restrictive temporary path, not a reusable session file. The OCR and
-  multimodal providers receive image bytes and a resolved API credential, never
+  multimodal providers receive image bytes and their configured API key, never
   Luogu session state.
 - The problem-loader plugin gets authorized HTTP access but cannot ask the
   submission core to resubmit or change final parameters.

@@ -22,7 +22,7 @@ The wire protocol is owned by this plugin. The common library depends only on
   "base_url": "https://api.deepseek.com",
   "api": "deepseek",
   "purpose": "text_recognition",
-  "api_key_ref": "env:LGC_CAPTCHA_API_KEY",
+  "api_key": "<api-key>",
   "timeout": "60s",
   "max_response_bytes": 65536,
   "max_answer_bytes": 256,
@@ -36,18 +36,16 @@ The wire protocol is owned by this plugin. The common library depends only on
 | `endpoint` | Optional explicit URL overriding `base_url` + `/v1/tools/ocr`; HTTPS, or HTTP only for a loopback test server; credentials must not be embedded |
 | `api` | OCR API backend; currently `deepseek` (default, selectable via `--captcha-ocr-api`) |
 | `purpose` | Recognition mode: `text_recognition` (default) or `rich_layout_recognition` (selectable via `--captcha-ocr-purpose`) |
-| `api_key` | Optional literal API key; when non-empty it takes precedence over `api_key_ref` |
-| `api_key_ref` | Optional `env:<NAME>` secret reference; required when `api_key` is absent; generated default `env:LGC_CAPTCHA_API_KEY` |
+| `api_key` | Plaintext API key (generated default `""`; required non-empty when opening the solver, overrideable via `--captcha-api-key` or `--captcha-ocr-api-key`) |
 | `timeout` | Required positive duration, including response-body read; generated default `60s` |
 | `max_response_bytes` | Positive bound before JSON decoding; default 65536, maximum 64 MiB |
 | `max_answer_bytes` | Positive bound after answer extraction; default 256, maximum 1 MiB |
 | `max_transport_retries` | Non-negative bound for transient failures; default 0 in the provider, 1 in the generated configuration, maximum 10 |
 
-At least one of `api_key` and `api_key_ref` is required. The command host
-resolves `api_key_ref` and passes the secret through a transient `api_key`
-field; a literal `api_key` in the configuration file is used directly. The
-plugin does not scan the process environment for unrelated variables, and
-resolved keys are never written back to configuration.
+A non-empty `api_key` is required when opening the solver (`NewSolver`), while
+`ValidateConfig` allows an empty default placeholder so `config init`,
+`config show`, and non-CAPTCHA commands succeed before an API key is configured.
+The plugin does not read environment variables for API keys.
 
 ## Internal client seam
 
@@ -78,7 +76,7 @@ to `endpoint` (or `<base_url>/v1/tools/ocr`) with:
 
 - `purpose` form field (`text_recognition` or `rich_layout_recognition`);
 - the challenge image file part with its verified MIME type;
-- `Authorization: Bearer <resolved-key>` and `Accept: application/json`.
+- `Authorization: Bearer <api-key>` and `Accept: application/json`.
 
 The response must be HTTP 200 JSON with a `pages` array. The recognized text is
 extracted from the response and passed to the shared `captcha.NormalizeAnswer`
@@ -112,8 +110,7 @@ failures, non-transient HTTP statuses, or redirects.
 
 | Condition | Error path |
 |---|---|
-| Missing `base_url`/`endpoint`, unsupported `api` or `purpose`, or missing credential | `ErrPlugin` at construction, or `ErrUsage` during config validation |
-| Secret resolution failure | `ErrPlugin` without revealing the reference value |
+| Missing `base_url`/`endpoint`, unsupported `api` or `purpose`, or missing `api_key` | `ErrPlugin` at construction, or `ErrUsage` during config validation |
 | Request timeout or cancellation | `ErrCaptchaRequired` |
 | TLS, authentication, redirect, or non-retryable HTTP failure | `ErrCaptchaRequired` |
 | Response above bound or malformed JSON | `ErrCaptchaRequired` |

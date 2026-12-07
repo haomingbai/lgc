@@ -27,10 +27,9 @@ Building requires Go 1.22 or newer.
 go build -o lgc ./cmd/lgc
 ./lgc config init
 
-# Export credentials and log in (default CAPTCHA provider: lgc.captcha.ocr)
+# Export the login password and log in (default CAPTCHA provider: lgc.captcha.ocr)
 export LGC_PASSWORD='<password>'
-export LGC_CAPTCHA_API_KEY='<api-key>'
-./lgc login --account '<account>'
+./lgc login --account '<account>' --captcha-api-key '<api-key>'
 
 # Fetch a problem statement (works anonymously or with a saved session)
 ./lgc problem P1001 --json
@@ -39,9 +38,10 @@ export LGC_CAPTCHA_API_KEY='<api-key>'
 ./lgc submit P1001 --lang 'C++20' --o2 --source solution.cpp
 ```
 
-Instead of `LGC_CAPTCHA_API_KEY`, you can also set a plaintext `api_key`
-directly under `plugin_config.<provider>` in `config.json` (it takes precedence
-over `api_key_ref` and is redacted by `lgc config show`).
+You can also store the plaintext `api_key` directly under
+`plugin_config.<provider>` in `config.json` (it is redacted by
+`lgc config show`), or override it per command with `--captcha-api-key`,
+`--captcha-ocr-api-key`, or `--captcha-multimodal-api-key`.
 
 You can also use short flags (`-l`, `-o`, `-s`, `-n`, `-j`, `-c`, `-p`, `-r`,
 `-a`, `-f`, `-h`), switch CAPTCHA providers with `--captcha-provider`, or pass

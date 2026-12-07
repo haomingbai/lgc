@@ -24,7 +24,7 @@ The wire protocol is owned by this plugin. The common library depends only on
   "base_url": "https://api.deepseek.com",
   "api": "chat_completions",
   "model": "<model-name>",
-  "api_key_ref": "env:<API_KEY_VARIABLE>",
+  "api_key": "<api-key>",
   "timeout": "60s",
   "max_response_bytes": 65536,
   "max_answer_bytes": 256,
@@ -42,8 +42,7 @@ The wire protocol is owned by this plugin. The common library depends only on
 | `endpoint` | Optional explicit URL overriding `base_url` + API path; HTTPS, or HTTP only for a loopback test server; credentials must not be embedded |
 | `api` | Model API protocol: `chat_completions` (default), `responses`, or `anthropics` (selectable via `--captcha-multimodal-api`) |
 | `model` | Required non-empty provider-specific model identifier |
-| `api_key` | Optional literal API key; when non-empty it takes precedence over `api_key_ref` |
-| `api_key_ref` | Optional `env:<NAME>` secret reference; required when `api_key` is absent |
+| `api_key` | Plaintext API key (generated default `""`; required non-empty when opening the solver, overrideable via `--captcha-api-key` or `--captcha-multimodal-api-key`) |
 | `timeout` | Required positive duration, including response-body read; generated default `60s` |
 | `max_response_bytes` | Positive bound before JSON decoding; default 65536, maximum 64 MiB |
 | `max_answer_bytes` | Positive bound after answer extraction; default 256, maximum 1 MiB |
@@ -53,20 +52,17 @@ The wire protocol is owned by this plugin. The common library depends only on
 | `json_response` | Boolean; default true |
 | `prompt` | Optional fixed instruction; an empty value uses the built-in prompt |
 
-At least one of `api_key` and `api_key_ref` is required. The command host
-resolves `api_key_ref` and passes the secret through a transient `api_key`
-field; a literal `api_key` in the configuration file is used directly. The
-plugin does not scan the process environment for unrelated variables, and
-resolved keys are never written back to configuration. The generated
-configuration references the `LGC_CAPTCHA_API_KEY` environment variable by
-name; the referenced value is never documented or printed.
+A non-empty `api_key` is required when opening the solver (`NewSolver`), while
+`ValidateConfig` allows an empty default placeholder so `config init`,
+`config show`, and non-CAPTCHA commands succeed before an API key is configured.
+The plugin does not read environment variables for API keys.
 
 The generated `config init` document populates default settings for
 `lgc.captcha.multimodal` using `base_url: "https://api.deepseek.com"`,
-`api: "chat_completions"`, and `model: "deepseek-flash"` (while `plugins.captcha`
-defaults to `lgc.captcha.ocr`). Change `base_url` (or `endpoint`), `api`,
-`model`, and `api_key_ref` (or set `api_key` directly) to target another
-compatible service.
+`api: "chat_completions"`, `model: "deepseek-flash"`, and `api_key: ""` (while
+`plugins.captcha` defaults to `lgc.captcha.ocr`). Change `base_url` (or
+`endpoint`), `api`, `model`, and `api_key` to target another compatible
+service.
 
 ## Internal client seam
 
@@ -103,7 +99,7 @@ The adapter sends one JSON `POST` to the configured endpoint:
   default);
 - `response_format: {"type": "json_object"}` when `json_response` is true (the
   default);
-- `Authorization: Bearer <resolved-key>`.
+- `Authorization: Bearer <api-key>`.
 
 The default prompt is:
 
@@ -204,9 +200,7 @@ selection. Configuration and diagnostics must make that egress visible.
 - It never logs the image, base64 request body, authorization header, raw model
   response, or final answer.
 - Request and response bodies are bounded.
-- The API key exists only as a resolved secret in memory and is redacted from
-  errors. A literal `api_key` may be supplied in configuration files; it is
-  redacted from `config show` output.
+- The API key is redacted from errors and `config show` output.
 - No challenge image is persisted by default after the request completes.
 - External provider retention and training behavior remains outside LGC's
   control and must be described by the chosen service.
@@ -217,8 +211,7 @@ selection. Configuration and diagnostics must make that egress visible.
 
 | Condition | Error path |
 |---|---|
-| Missing endpoint, model, or API credential (literal key or reference) | `ErrPlugin` at construction |
-| Secret resolution failure | `ErrPlugin` without revealing the reference value |
+| Missing endpoint, model, or `api_key` | `ErrPlugin` at construction |
 | Request timeout or cancellation | `ErrCaptchaRequired` |
 | TLS, authentication, redirect, or non-retryable HTTP failure | `ErrCaptchaRequired` |
 | Response above bound or malformed JSON | `ErrCaptchaRequired` |

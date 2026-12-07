@@ -31,13 +31,15 @@ Verify the binary:
    ./lgc config init
    ```
 
-2. **Export credentials and log in:**
+2. **Export the login password and log in:**
 
    ```sh
    export LGC_PASSWORD='<password>'
-   export LGC_CAPTCHA_API_KEY='<api-key>'
-   ./lgc login --account '<account>'
+   ./lgc login --account '<account>' --captcha-api-key '<api-key>'
    ```
+
+   Or set `plugin_config["lgc.captcha.ocr"].api_key` in `config.json` so you do
+   not need to pass `--captcha-api-key` on every invocation.
 
 3. **Fetch a problem statement (works anonymously or with a saved session):**
 
@@ -118,11 +120,9 @@ provider's defaults. Unknown top-level or provider-specific fields are rejected.
 ### API key handling
 
 Remote CAPTCHA providers (`lgc.captcha.ocr` and `lgc.captcha.multimodal`)
-accept credentials in two ways:
+accept plaintext API keys in `config.json` or via CLI flags:
 
-- **Recommended (`api_key_ref`):** Set `"api_key_ref": "env:LGC_CAPTCHA_API_KEY"`
-  and export the environment variable before running `lgc`.
-- **Plaintext (`api_key`):** Set `"api_key": "<api-key>"` directly inside
+- **Configuration file (`api_key`):** Set `"api_key": "<api-key>"` inside
   `plugin_config.<provider>` in `config.json`:
 
   ```json
@@ -135,11 +135,13 @@ accept credentials in two ways:
   }
   ```
 
-  When both `api_key` and `api_key_ref` are present, literal `api_key` takes
-  precedence. `lgc config show` always redacts `api_key`, and passing
-  `--captcha-api-key-env` (or `--captcha-ocr-api-key-env` /
-  `--captcha-multimodal-api-key-env`) on the command line overrides a literal
-  key from the file. Plaintext API keys are never accepted as CLI arguments.
+- **Command-line override:** Pass `--captcha-api-key <key>` (for the active API
+  provider), `--captcha-ocr-api-key <key>`, or `--captcha-multimodal-api-key <key>`.
+  CLI flags override any `api_key` value in `config.json`.
+
+`lgc config show` always redacts `api_key` from its output. Login passwords
+remain separate and are still supplied via `LGC_PASSWORD`, `--password-env`,
+`--password-stdin`, or a hidden terminal prompt (never as a CLI argument).
 
 ## CAPTCHA providers and strategies
 
@@ -161,7 +163,7 @@ Sends the challenge image to a remote OCR API backend (currently DeepSeek
       "base_url": "https://api.deepseek.com",
       "api": "deepseek",
       "purpose": "text_recognition",
-      "api_key_ref": "env:LGC_CAPTCHA_API_KEY",
+      "api_key": "<api-key>",
       "timeout": "60s",
       "max_transport_retries": 1
     }
@@ -177,7 +179,7 @@ CLI overrides:
   --captcha-ocr-base-url https://api.deepseek.com \
   --captcha-ocr-api deepseek \
   --captcha-ocr-purpose text_recognition \
-  --captcha-ocr-api-key-env LGC_CAPTCHA_API_KEY \
+  --captcha-ocr-api-key '<api-key>' \
   --captcha-ocr-retries 1
 ```
 
@@ -196,7 +198,7 @@ API supporting `chat_completions` (default), `responses`, or `anthropics`.
       "base_url": "https://api.deepseek.com",
       "api": "chat_completions",
       "model": "deepseek-flash",
-      "api_key_ref": "env:LGC_CAPTCHA_API_KEY",
+      "api_key": "<api-key>",
       "timeout": "60s",
       "disable_thinking": true,
       "json_response": true,
@@ -214,7 +216,7 @@ CLI overrides:
   --captcha-multimodal-base-url https://api.deepseek.com \
   --captcha-multimodal-api chat_completions \
   --captcha-multimodal-model deepseek-flash \
-  --captcha-multimodal-api-key-env LGC_CAPTCHA_API_KEY
+  --captcha-multimodal-api-key '<api-key>'
 ```
 
 Pass `--captcha-thinking` (or `--captcha-multimodal-thinking`) to enable model
@@ -441,9 +443,10 @@ Timeout partial-success example (`judge_timeout`, exit code `5`):
 
 - **Exit code `3` with `unauthenticated`:** Run `lgc login` to create or
   refresh the session snapshot for the active `--profile`.
-- **Exit code `3` with `plugin` on `api_key_ref`:** Verify that the environment
-  variable referenced by `api_key_ref` (default `LGC_CAPTCHA_API_KEY`) is
-  exported and non-empty, or set a literal `api_key` in `config.json`.
+- **Exit code `3` with `plugin` on `api_key`:** Verify that a non-empty
+  `api_key` is set under `plugin_config.<provider>` in `config.json` or passed
+  via `--captcha-api-key` / `--captcha-ocr-api-key` /
+  `--captcha-multimodal-api-key`.
 - **Exit code `4` with `o2_unsupported`:** The selected language has
   `canO2: false` in Luogu's live runtime catalog (for example Python, Java, or
   Go). Omit `--o2` / `-o`.
