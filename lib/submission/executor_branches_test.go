@@ -279,7 +279,7 @@ func TestExecutorSolverFailureIsCaptchaError(t *testing.T) {
 	if err == nil || !errors.Is(err, domain.ErrCaptchaRequired) {
 		t.Fatalf("error = %v, want ErrCaptchaRequired", err)
 	}
-	if solver.calls != 1 || len(fake.postBodies(t)) != 1 {
+	if solver.calls != 2 || len(fake.postBodies(t)) != 1 {
 		t.Fatalf("solver calls = %d, POSTs = %d", solver.calls, len(fake.postBodies(t)))
 	}
 }

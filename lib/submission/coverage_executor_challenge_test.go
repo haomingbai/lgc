@@ -12,6 +12,19 @@ import (
 	"github.com/haomingbai/lgc/lib/domain"
 )
 
+type scriptedSolver struct {
+	solve func(context.Context, domain.CaptchaChallenge, int) (string, error)
+	calls int
+}
+
+func (s *scriptedSolver) Solve(
+	ctx context.Context,
+	challenge domain.CaptchaChallenge,
+) (string, error) {
+	s.calls++
+	return s.solve(ctx, challenge, s.calls)
+}
+
 func TestCoverageExecutorChallengeRouteErrors(t *testing.T) {
 	cases := map[string]struct {
 		route    string
@@ -220,11 +233,155 @@ func TestCoverageExecutorRejectsUnnormalizableSolverAnswers(t *testing.T) {
 				t.Fatalf("error = %v, want ErrCaptchaRequired", err)
 			}
 			if got := len(fake.postBodies(t)); got != 1 {
-				t.Fatalf("POST count = %d, want 1 (no retry after solver validation)", got)
+				t.Fatalf("POST count = %d, want 1 (no retry POST after solver validation)", got)
 			}
-			if got := fake.challengeFetches(); got != 1 {
-				t.Fatalf("challenge fetches = %d, want 1", got)
+			if got := fake.challengeFetches(); got != 2 {
+				t.Fatalf("challenge fetches = %d, want 2", got)
 			}
 		})
+	}
+}
+
+func TestCoverageExecutorRetriesSolverFailureThenSucceeds(t *testing.T) {
+	var posts int32
+	fake := newExecutorServer(t,
+		func(writer http.ResponseWriter, _ map[string]any) {
+			if atomic.AddInt32(&posts, 1) == 1 {
+				submissionCovInvalidCaptchaHandler(writer, nil)
+				return
+			}
+			_, _ = io.WriteString(writer, `{"rid":789}`)
+		},
+		captureChallenge)
+	solver := &scriptedSolver{
+		solve: func(_ context.Context, _ domain.CaptchaChallenge, call int) (string, error) {
+			if call == 1 {
+				return "", errors.New("transient solver error")
+			}
+			return " abcd ", nil
+		},
+	}
+	receipt, err := testExecutor(solver, 2).Execute(
+		context.Background(),
+		newAuthenticatedTestSession(t, fake.server.URL),
+		testSubmission(),
+	)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if receipt.RID != "789" {
+		t.Fatalf("RID = %q, want 789", receipt.RID)
+	}
+	if solver.calls != 2 {
+		t.Fatalf("solver calls = %d, want 2", solver.calls)
+	}
+	if got := fake.challengeFetches(); got != 2 {
+		t.Fatalf("challenge fetches = %d, want 2", got)
+	}
+	bodies := fake.postBodies(t)
+	if len(bodies) != 2 {
+		t.Fatalf("POST count = %d, want 2", len(bodies))
+	}
+	assertSubmissionPayload(t, bodies[1], true)
+}
+
+func TestCoverageExecutorFailedSolveCountsTowardRetryBudget(t *testing.T) {
+	fake := newExecutorServer(t,
+		submissionCovInvalidCaptchaHandler,
+		captureChallenge)
+	solver := &scriptedSolver{
+		solve: func(_ context.Context, _ domain.CaptchaChallenge, call int) (string, error) {
+			if call == 1 {
+				return "", errors.New("transient solver error")
+			}
+			return " abcd ", nil
+		},
+	}
+	_, err := testExecutor(solver, 2).Execute(
+		context.Background(),
+		newAuthenticatedTestSession(t, fake.server.URL),
+		testSubmission(),
+	)
+	if !errors.Is(err, domain.ErrSubmissionRejected) {
+		t.Fatalf("error = %v, want ErrSubmissionRejected", err)
+	}
+	if !errors.Is(err, errCaptchaExhausted) {
+		t.Fatalf("error = %v, want errCaptchaExhausted", err)
+	}
+	if solver.calls != 2 {
+		t.Fatalf("solver calls = %d, want 2", solver.calls)
+	}
+	if got := fake.challengeFetches(); got != 2 {
+		t.Fatalf("challenge fetches = %d, want 2", got)
+	}
+	if got := len(fake.postBodies(t)); got != 2 {
+		t.Fatalf("POST count = %d, want 2", got)
+	}
+}
+
+func TestCoverageExecutorStopsRetryWhenContextCanceled(t *testing.T) {
+	fake := newExecutorServer(t,
+		submissionCovInvalidCaptchaHandler,
+		captureChallenge)
+	ctx, cancel := context.WithCancel(context.Background())
+	solver := &scriptedSolver{
+		solve: func(callCtx context.Context, _ domain.CaptchaChallenge, _ int) (string, error) {
+			cancel()
+			return "", callCtx.Err()
+		},
+	}
+	_, err := testExecutor(solver, 3).Execute(
+		ctx,
+		newAuthenticatedTestSession(t, fake.server.URL),
+		testSubmission(),
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if !errors.Is(err, domain.ErrCaptchaRequired) {
+		t.Fatalf("error = %v, want ErrCaptchaRequired", err)
+	}
+	if solver.calls != 1 {
+		t.Fatalf("solver calls = %d, want 1", solver.calls)
+	}
+	if got := fake.challengeFetches(); got != 1 {
+		t.Fatalf("challenge fetches = %d, want 1", got)
+	}
+	if got := len(fake.postBodies(t)); got != 1 {
+		t.Fatalf("POST count = %d, want 1", got)
+	}
+}
+
+func TestCoverageExecutorZeroMaxRetriesSkipsCaptchaSolve(t *testing.T) {
+	fake := newExecutorServer(t,
+		submissionCovInvalidCaptchaHandler,
+		func(http.ResponseWriter) {
+			t.Error("challenge GET happened when MaxCaptchaRetries == 0")
+		})
+	solver := &scriptedSolver{
+		solve: func(context.Context, domain.CaptchaChallenge, int) (string, error) {
+			t.Error("solver called when MaxCaptchaRetries == 0")
+			return "", errors.New("unexpected solver call")
+		},
+	}
+	_, err := testExecutor(solver, 0).Execute(
+		context.Background(),
+		newAuthenticatedTestSession(t, fake.server.URL),
+		testSubmission(),
+	)
+	if !errors.Is(err, domain.ErrSubmissionRejected) {
+		t.Fatalf("error = %v, want ErrSubmissionRejected", err)
+	}
+	if !errors.Is(err, errCaptchaExhausted) {
+		t.Fatalf("error = %v, want errCaptchaExhausted", err)
+	}
+	if solver.calls != 0 {
+		t.Fatalf("solver calls = %d, want 0", solver.calls)
+	}
+	if got := fake.challengeFetches(); got != 0 {
+		t.Fatalf("challenge fetches = %d, want 0", got)
+	}
+	if got := len(fake.postBodies(t)); got != 1 {
+		t.Fatalf("POST count = %d, want 1", got)
 	}
 }

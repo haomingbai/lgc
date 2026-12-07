@@ -65,35 +65,50 @@ func (e *SubmissionExecutor) Execute(
 	if maxRetries < 0 {
 		maxRetries = 0
 	}
-	var answer *string
-	for attempt := 0; ; attempt++ {
-		response, err := e.submitOnce(ctx, sess, submitPath, headers, submission, answer)
-		if err != nil {
-			return SubmissionReceipt{}, err
-		}
-		receipt, needCaptcha, err := classifySubmitResponse(response)
-		if err != nil {
-			return SubmissionReceipt{}, err
-		}
-		if !needCaptcha {
-			return receipt, nil
-		}
-		if e.captcha == nil {
-			return SubmissionReceipt{}, domain.Wrap(
-				domain.ErrCaptchaRequired, "submit problem", errNoSolver,
-			)
-		}
-		if attempt >= maxRetries {
-			return SubmissionReceipt{}, domain.Wrap(
-				domain.ErrSubmissionRejected, "submit problem", errCaptchaExhausted,
-			)
-		}
+	receipt, needCaptcha, err := e.submitAndClassify(
+		ctx, sess, submitPath, headers, submission, nil,
+	)
+	if err != nil || !needCaptcha {
+		return receipt, err
+	}
+	if e.captcha == nil {
+		return SubmissionReceipt{}, domain.Wrap(
+			domain.ErrCaptchaRequired, "submit problem", errNoSolver,
+		)
+	}
+	for captchaAttempt := 1; captchaAttempt <= maxRetries; captchaAttempt++ {
 		solved, err := e.solveSubmissionCaptcha(ctx, sess, csrf)
 		if err != nil {
+			if ctx.Err() == nil && captchaAttempt < maxRetries {
+				continue
+			}
 			return SubmissionReceipt{}, err
 		}
-		answer = &solved
+		receipt, needCaptcha, err = e.submitAndClassify(
+			ctx, sess, submitPath, headers, submission, &solved,
+		)
+		if err != nil || !needCaptcha {
+			return receipt, err
+		}
 	}
+	return SubmissionReceipt{}, domain.Wrap(
+		domain.ErrSubmissionRejected, "submit problem", errCaptchaExhausted,
+	)
+}
+
+func (e *SubmissionExecutor) submitAndClassify(
+	ctx context.Context,
+	sess Session,
+	submitPath string,
+	headers http.Header,
+	submission Submission,
+	answer *string,
+) (SubmissionReceipt, bool, error) {
+	response, err := e.submitOnce(ctx, sess, submitPath, headers, submission, answer)
+	if err != nil {
+		return SubmissionReceipt{}, false, err
+	}
+	return classifySubmitResponse(response)
 }
 
 func (e *SubmissionExecutor) prepareExecute(

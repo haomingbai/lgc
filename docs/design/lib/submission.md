@@ -171,8 +171,9 @@ type SubmissionExecutor struct {
 	encoder SubmissionEncoder
 	captcha CaptchaSolver // optional until a challenge is required
 	routes  SubmissionRoutes
-	// MaxCaptchaRetries bounds fresh-challenge retries after the verified
-	// InvalidCaptchaException signal. Zero is treated as one retry.
+	// MaxCaptchaRetries bounds fresh-challenge attempts after the verified
+	// InvalidCaptchaException signal. NewSubmissionExecutor defaults this to
+	// 1; zero or negative values disable CAPTCHA retries.
 	MaxCaptchaRetries int
 }
 
@@ -198,12 +199,20 @@ Execution:
 6. returns a RID on HTTP 200 with a usable `rid`;
 7. enters the CAPTCHA branch only when HTTP 403 and the verified
    `InvalidCaptchaException` signal are both present;
-8. fetches a fresh challenge from the runtime submission-captcha route;
-9. asks the selected `CaptchaSolver` for one answer and normalizes it;
-10. re-encodes the same `Submission` with that answer;
-11. sends a bounded retry (at most `MaxCaptchaRetries` fresh-challenge retries
-    after the first POST; zero is treated as one);
-12. validates and returns the resulting RID.
+8. checks that a solver is configured (`ErrCaptchaRequired` if missing) and
+   that `MaxCaptchaRetries > 0` (zero or negative disables retries and returns
+   `ErrSubmissionRejected`);
+9. fetches a fresh challenge from the runtime submission-captcha route;
+10. asks the selected `CaptchaSolver` for one answer and normalizes it; if
+    fetching, solving, or normalizing fails while attempts remain and
+    `ctx.Err() == nil`, retries with a fresh challenge (each attempt counts
+    toward `MaxCaptchaRetries`); otherwise returns that error
+    (`ErrCaptchaRequired` for solver or normalization errors);
+11. re-encodes the same `Submission` with that answer;
+12. sends a bounded retry POST (up to `MaxCaptchaRetries` total challenge
+    attempts; if `InvalidCaptchaException` persists after the budget is
+    exhausted, returns `ErrSubmissionRejected`);
+13. validates and returns the resulting RID.
 
 ```mermaid
 sequenceDiagram
@@ -247,9 +256,12 @@ submission route. A route cannot redirect the request to another origin.
 ## Retry safety
 
 The only automatic replay is the verified CAPTCHA branch. It reuses the built
-submission and adds the challenge answer. Retries are bounded by
-`MaxCaptchaRetries`; a rejected retry returns an error and never starts an
-unbounded answer loop.
+submission and adds the challenge answer. Challenge attempts (fetching,
+solving/normalizing, and re-POSTing) are bounded by `MaxCaptchaRetries` (with
+zero or negative values disabling retries); solver, normalization, or fetch
+failures retry with a fresh challenge while the budget and context allow, and
+an exhausted budget returns `ErrCaptchaRequired` or `ErrSubmissionRejected`
+without starting an unbounded answer loop.
 
 Transport errors are never retried at this layer. A lost success response may
 already have created a RID, so blind replay can create a duplicate submission.
