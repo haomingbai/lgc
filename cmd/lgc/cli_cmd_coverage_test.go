@@ -79,8 +79,68 @@ func TestCoverageRunWithStreamsJSONErrorEnvelopes(t *testing.T) {
 			t.Fatalf("stderr = %q, want empty in JSON mode", stderr)
 		}
 		result := decodeJSONErrorEnvelope(t, stdout)
-		if result.Error.Category != "usage" || !strings.Contains(result.Error.Message, "unknown command") {
+		if result.Command != "" || result.Error.Category != "usage" ||
+			!strings.Contains(result.Error.Message, "unknown command") {
 			t.Fatalf("error envelope = %+v", result)
+		}
+	})
+
+	t.Run("early argument errors preserve detected command", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			args        []string
+			wantCommand string
+		}{
+			{
+				name:        "problem invalid id",
+				args:        []string{"problem", "P1001 ", "--json"},
+				wantCommand: "problem",
+			},
+			{
+				name:        "submit unknown flag",
+				args:        []string{"submit", "--unknown-flag", "--json"},
+				wantCommand: "submit",
+			},
+			{
+				name:        "config init unknown flag",
+				args:        []string{"config", "init", "--unknown-flag", "--json"},
+				wantCommand: "config init",
+			},
+			{
+				name:        "config bogus subcommand",
+				args:        []string{"config", "bogus", "--json"},
+				wantCommand: "config",
+			},
+			{
+				name:        "long --config value skipped",
+				args:        []string{"--config", "problem", "login", "--bad", "--json"},
+				wantCommand: "login",
+			},
+			{
+				name:        "short -c value skipped",
+				args:        []string{"-c", "problem", "login", "--bad", "--json"},
+				wantCommand: "login",
+			},
+			{
+				name:        "unknown command remains empty",
+				args:        []string{"--json", "bogus"},
+				wantCommand: "",
+			},
+		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				code, stdout, stderr := runCLI(t, nil, testCase.args...)
+				if code != int(executor.ExitUsage) {
+					t.Fatalf("exit = %d, want %d; stderr = %s", code, executor.ExitUsage, stderr)
+				}
+				if stderr != "" {
+					t.Fatalf("stderr = %q, want empty in JSON mode", stderr)
+				}
+				result := decodeJSONErrorEnvelope(t, stdout)
+				if result.Command != testCase.wantCommand || result.Error.Category != "usage" {
+					t.Fatalf("error envelope = %+v, want command %q and usage category", result, testCase.wantCommand)
+				}
+			})
 		}
 	})
 

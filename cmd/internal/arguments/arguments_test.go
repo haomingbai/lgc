@@ -288,3 +288,39 @@ func TestReadDurationValidation(t *testing.T) {
 	// --no-wait is defined only for submit; other commands must reject it.
 	readUsageError(t, "login", "--no-wait")
 }
+
+func TestDetectCommand(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+		want string
+	}{
+		{name: "empty", argv: nil, want: ""},
+		{name: "only flags", argv: []string{"--json", "--help"}, want: ""},
+		{name: "unknown command", argv: []string{"--json", "bogus"}, want: ""},
+		{name: "problem with invalid id", argv: []string{"problem", "P1001 ", "--json"}, want: "problem"},
+		{name: "submit with unknown flag", argv: []string{"submit", "--unknown-flag", "--json"}, want: "submit"},
+		{name: "config init with unknown flag", argv: []string{"config", "init", "--unknown-flag", "--json"}, want: "config init"},
+		{name: "config show", argv: []string{"config", "show", "--bad"}, want: "config show"},
+		{name: "config path", argv: []string{"config", "path", "--bad"}, want: "config path"},
+		{name: "config with interleaved flag", argv: []string{"config", "--force", "init", "--unknown"}, want: "config init"},
+		{name: "config with bogus subcommand", argv: []string{"config", "bogus", "--json"}, want: "config"},
+		{name: "bare config", argv: []string{"config", "--json"}, want: "config"},
+		{name: "skips long flag value", argv: []string{"--config", "problem", "login", "--bad", "--json"}, want: "login"},
+		{name: "skips long equals value", argv: []string{"--config=problem", "login", "--bad", "--json"}, want: "login"},
+		{name: "skips short flag value", argv: []string{"-c", "problem", "login", "--bad", "--json"}, want: "login"},
+		{name: "skips clustered short flag value", argv: []string{"-jc", "problem", "login", "--bad"}, want: "login"},
+		{name: "skips attached short flag value", argv: []string{"-cproblem", "login", "--bad"}, want: "login"},
+		{name: "skips single dash long option", argv: []string{"-json", "problem", "P1001"}, want: "problem"},
+		{name: "double dash treats remaining tokens as positionals", argv: []string{"--", "config", "init"}, want: "config init"},
+		{name: "double dash before flag-like positional", argv: []string{"--", "--json"}, want: ""},
+		{name: "single hyphen positional", argv: []string{"-"}, want: ""},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := DetectCommand(testCase.argv); got != testCase.want {
+				t.Fatalf("DetectCommand(%q) = %q, want %q", testCase.argv, got, testCase.want)
+			}
+		})
+	}
+}

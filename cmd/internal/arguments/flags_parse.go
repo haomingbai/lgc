@@ -8,6 +8,64 @@ import (
 	"github.com/spf13/pflag"
 )
 
+// DetectCommand returns the best-effort command name (such as "submit" or
+// "config init") from raw arguments, even when full argument parsing fails.
+// Known value-taking flags skip their option values; unknown or non-command
+// positionals return "".
+func DetectCommand(argv []string) string {
+	flagSet, _ := newParserFlagSet()
+	var positionals []string
+	afterTerminator := false
+	for index := 0; index < len(argv); index++ {
+		argument := argv[index]
+		if !afterTerminator {
+			if argument == "--" {
+				afterTerminator = true
+				continue
+			}
+			if len(argument) >= 2 && argument[0] == '-' {
+				if flagTokenConsumesValue(flagSet, argument) && index+1 < len(argv) {
+					index++
+				}
+				continue
+			}
+		}
+		positionals = append(positionals, argument)
+		if len(positionals) == 1 && Command(positionals[0]) != CommandConfig {
+			break
+		}
+		if len(positionals) >= 2 {
+			break
+		}
+	}
+	if len(positionals) == 0 {
+		return ""
+	}
+	command, ok := resolveCommand(positionals[0])
+	if !ok {
+		return ""
+	}
+	if command == CommandConfig && len(positionals) > 1 {
+		if subcommand, ok := configSubcommand(positionals[1]); ok {
+			return string(subcommand)
+		}
+	}
+	return string(command)
+}
+
+func flagTokenConsumesValue(flagSet *pflag.FlagSet, argument string) bool {
+	if strings.HasPrefix(argument, "--") {
+		name := argument[2:]
+		return strings.IndexByte(name, '=') < 0 && flagTakesValue(flagSet.Lookup(name))
+	}
+	body := argument[1:]
+	name, _, _ := strings.Cut(body, "=")
+	if len(name) > 1 && flagSet.Lookup(name) != nil {
+		return false
+	}
+	return shorthandTakesValue(flagSet, body)
+}
+
 // HasJSONFlag reports whether raw arguments request JSON output (via --json,
 // -j, --raw, or -r) even when full argument parsing fails. Option values and
 // tokens after "--" are skipped.

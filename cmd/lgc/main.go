@@ -47,7 +47,7 @@ func runWithStreams(
 
 	invocation, err := arguments.NewReader().Read(argv)
 	if err != nil {
-		_, exitCode := exec.WriteError("", arguments.HasJSONFlag(argv), err)
+		_, exitCode := exec.WriteError(arguments.DetectCommand(argv), arguments.HasJSONFlag(argv), err)
 		return int(exitCode)
 	}
 
