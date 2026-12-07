@@ -143,17 +143,19 @@ Both login and risk-control submission challenges use the same interface but
 carry a different `Kind`. A challenge and its answer are single-use. A retry
 must obtain a fresh challenge when the previous one expired or was rejected.
 
-The command CAPTCHA provider writes the image to a restrictive temporary path,
-passes that path as an argument, reads one answer, and deletes the file on all
-exit paths. The multimodal CAPTCHA provider sends the image only to its
-explicitly configured API and extracts one constrained answer. Both hide
-credentials and challenge contents from ordinary output.
+The OCR CAPTCHA provider (`lgc.captcha.ocr`) sends the image to its configured
+remote OCR API, the multimodal CAPTCHA provider (`lgc.captcha.multimodal`)
+sends the image and a constrained prompt to its configured remote model API,
+and the command CAPTCHA provider (`lgc.captcha.command`) writes the image to a
+restrictive temporary path, passes that path as an argument, reads one answer,
+and deletes the file on all exit paths. All three hide credentials and
+challenge contents from ordinary output.
 
 No local recognition model is bundled. The command provider runs only a
 user-supplied executable and makes no assumption about its implementation or
-hardware. The multimodal provider performs no local inference: model execution
-happens at its explicitly configured remote endpoint, and the local process
-only encodes the challenge image and parses the response.
+hardware. The OCR and multimodal providers perform no local inference:
+recognition happens at their explicitly configured remote endpoints, and the
+local process only encodes the challenge image and parses the response.
 
 Their configuration, request shape, failure behavior, and security boundaries
 are specified in [CAPTCHA Providers](../plugin/captcha.md).

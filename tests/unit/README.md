@@ -23,7 +23,8 @@ lib/session/                   login flow, snapshot codec, request policy
 lib/submission/                construction, encoding, CAPTCHA branch
 
 plugin/captcha/command/        external-command solver and isolation
-plugin/captcha/multimodal/     OpenAI-compatible client and retries
+plugin/captcha/multimodal/     multimodal model client and retries
+plugin/captcha/ocr/            OCR API client and retries
 plugin/problem/http/           problem HTTP loader
 plugin/sessionstore/file/      atomic local snapshot storage
 ```

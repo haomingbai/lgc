@@ -5,9 +5,11 @@
 Provider ID: `lgc.captcha.multimodal`
 
 The provider sends one challenge image and a constrained recognition prompt
-through a configured OpenAI-compatible chat-completions API, then returns one
-CAPTCHA answer. It is the generated default and is intended for deployments
-where remote image egress and an API credential are acceptable.
+through a configured multimodal model API (`chat_completions`, `responses`, or
+`anthropics`), then returns one CAPTCHA answer. It is an alternative to the
+default `lgc.captcha.ocr` provider (and is included in the default
+`round_robin` provider pair) for deployments where remote image egress and an
+API credential are acceptable.
 
 The provider does not run a CV model locally. It makes no CUDA, GPU, or Torch
 assumption; inference happens at the configured remote endpoint.
@@ -59,10 +61,12 @@ resolved keys are never written back to configuration. The generated
 configuration references the `LGC_CAPTCHA_API_KEY` environment variable by
 name; the referenced value is never documented or printed.
 
-The generated `config init` document uses an OpenAI-compatible DeepSeek
-endpoint and the `deepseek-flash` model. Change `endpoint`, `model`, and
-`api_key_ref` (or set `api_key` directly) to target another compatible
-service.
+The generated `config init` document populates default settings for
+`lgc.captcha.multimodal` using `base_url: "https://api.deepseek.com"`,
+`api: "chat_completions"`, and `model: "deepseek-flash"` (while `plugins.captcha`
+defaults to `lgc.captcha.ocr`). Change `base_url` (or `endpoint`), `api`,
+`model`, and `api_key_ref` (or set `api_key` directly) to target another
+compatible service.
 
 ## Internal client seam
 

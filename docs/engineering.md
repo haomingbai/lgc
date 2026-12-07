@@ -1,7 +1,8 @@
 # Engineering Guide
 
-This document defines the local quality gates, coverage policy, and repository
-structure conventions for LGC.
+This document defines the build targets, quality gates, coverage policy, Go
+coding conventions, documentation standards, API-reference maintenance, and
+commit message rules for LGC.
 
 ## Build and test
 
@@ -9,6 +10,7 @@ Building requires Go 1.22 or newer. The Makefile wraps the commands used by CI:
 
 | Target | What it does |
 |---|---|
+| `make all` | Runs `check`, `test`, and `build` |
 | `make build` | Builds `./cmd/lgc` into `./lgc` (supports `VERSION=...` override via `-ldflags -X`) |
 | `make test` | Runs `go test ./...` |
 | `make race` | Runs `go test -race ./...` |
@@ -20,6 +22,7 @@ Building requires Go 1.22 or newer. The Makefile wraps the commands used by CI:
 | `make coverage-summary` | Writes the combined statement/branch Markdown report and applies the branch gate |
 | `make branch-coverage` | Prints branch coverage per package with uncovered conditions listed |
 | `make branch-gate` | Fails when gobco branch coverage is below the CI threshold |
+| `make clean` | Removes `./lgc`, `coverage.out`, and `coverage/` |
 
 CI runs the formatting check and `go vet` once, then builds and runs the
 race-enabled test suite on Linux with both Go versions: the module's minimum
@@ -80,17 +83,106 @@ When adding a behavior, add a test that reaches both its success and failure
 outcomes. Do not add assertions-free tests solely to raise a number: an outcome
 is covered only when the test verifies the behavior that outcome produces.
 
-## Repository conventions
+## Coding and repository conventions
 
-- Every Go file stays below 500 lines. Split by responsibility, not by line
+### Structure and boundaries
+
+- Keep every Go file below 500 lines. Split by responsibility, not by line
   count alone, and keep the package boundary unchanged when splitting.
+- Respect the one-way architecture boundaries in [LGC Design](design.md):
+  - `lib` must never import `cmd` or any concrete `plugin` package.
+  - `plugin` must never import `cmd` and must never register itself via `init()`.
+  - `cmd/internal/resources` is the sole composition root that imports concrete
+    plugins; `cmd/internal/configuration` depends only on `ProviderCatalog`,
+    and `cmd/internal/executor` never imports `arguments` or `configuration`.
+- Keep `lib` free of process-global mutable state; inject dependencies
+  explicitly through constructors.
+- Propagate `context.Context` through every blocking or network operation.
+
+### Style, comments, errors, and secrets
+
+- Format all Go source with `gofmt` and keep `go vet ./...` clean.
+- Write source-code comments in English. Comments should appear immediately
+  above the declaration they describe, start with the identifier name for
+  exported symbols, and explain *why* a constraint or non-obvious approach
+  exists rather than restating code.
+- Classify errors with the stable categories in `lib/domain`; exit codes derive
+  from those categories, never from error message strings.
+- Never log, return in error messages, or persist transient secrets (passwords,
+  session cookies, CSRF tokens, CAPTCHA answers, API keys, or source code).
+
+### Testing
+
 - Every package with production behavior has behavioral tests in the same
   package. Tests may use unexported helpers; use `httptest` and temporary
   directories instead of live network or user state.
 - One package's tests must not depend on another package's test internals.
-- Errors use the stable categories in `lib/domain`; exit codes derive from
-  those categories, never from error strings.
 - No test may require credentials, a Luogu account, or network access.
+
+## Documentation and upstream API maintenance
+
+### Documentation standards
+
+- Write all project documentation (headings, prose, tables, and examples) in
+  English. Preserve protocol identifiers, endpoint paths, field names, and
+  quoted upstream messages verbatim when they are part of an observed contract,
+  explaining non-English upstream values in English when relevant.
+- Update relevant documentation in the same change as the behavior it modifies.
+- Use relative links for repository files and fenced code blocks with a
+  language identifier where possible.
+- Remove credentials, session cookies, CSRF tokens, CAPTCHA answers, personal
+  identifiers, and record IDs from all examples and outputs.
+- Keep one authoritative explanation and link to it rather than duplicating
+  detailed behavior across several documents.
+
+### Upstream API reference hygiene
+
+Luogu is a browser-facing service rather than a stable public API. Treat every
+contract in [upstream.md](upstream.md) as time-sensitive:
+
+1. Capture or identify reproducible evidence for the request and response.
+2. Record the observation date, protocol, request method, path, relevant status
+   codes, and headers or body fields that affect the contract.
+3. Separate verified behavior from inference and unverified behavior.
+4. Update cookie, CSRF, CAPTCHA, redirect, retry, polling, and error handling
+   only when the evidence supports the change.
+5. Sanitize credentials and account-specific values before committing.
+6. Resolve mutable values such as language IDs and record-status IDs at runtime
+   rather than hard-coding examples as permanent enumerations.
+
+## Commit messages
+
+All commits must follow
+[Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/):
+
+```text
+<type>[optional scope][optional !]: <description>
+
+[optional body]
+
+[optional footer(s)]
+```
+
+The description is required, must be written in imperative English, must not
+end with a period, and should describe one logical change.
+
+| Type | Purpose |
+|---|---|
+| `feat` | Add a user-visible capability |
+| `fix` | Correct a defect |
+| `docs` | Change documentation only |
+| `style` | Change formatting without changing behavior |
+| `refactor` | Restructure code without adding a feature or fixing a defect |
+| `perf` | Improve performance |
+| `test` | Add or correct tests |
+| `build` | Change the build system or dependencies |
+| `ci` | Change CI configuration |
+| `chore` | Perform maintenance that does not fit another type |
+| `revert` | Revert an earlier commit |
+
+For breaking changes, add `!` before the colon and include a
+`BREAKING CHANGE:` footer describing the old behavior, new behavior, and
+migration action.
 
 ## Continuous integration
 

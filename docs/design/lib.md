@@ -24,6 +24,7 @@ discovery, or selection of concrete providers.
 
 ```text
 lib/
+  captcha/      shared CAPTCHA answer normalization
   domain/       plain values and typed error categories
   port/         interfaces implemented by plugins
   platform/     per-user configuration and state directory policy
@@ -106,7 +107,7 @@ out-of-package implementations are stable ports.
 
 | Concern | Classification | Reason |
 |---|---|---|
-| `CaptchaSolver` | Public port | A user-supplied external program or a remote multimodal API; no recognition model is bundled and no local GPU is assumed |
+| `CaptchaSolver` | Public port | A remote OCR API, a remote multimodal API, or a user-supplied external program; no recognition model is bundled and no local GPU is assumed |
 | `SessionStore` | Public port | Secure storage differs by platform and deployment |
 | `RecordUpdateSource` | Public port | WebSocket, long polling, or other pushed updates; no provider is bundled in this release |
 | `ProblemLoader` | Public port | Content parsing is optional and can use a different representation |

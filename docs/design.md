@@ -12,11 +12,11 @@ documents describe core protocol responsibilities. The [Luogu upstream API
 reference](upstream.md) remains authoritative for observed upstream behavior,
 and marks unverified protocol details as such.
 
-The implementation was verified live on 2026-12-04: password login with the
-multimodal CAPTCHA provider, anonymous problem JSON fetch, and a `P1001` C++20
-O2 submission reaching `Accepted 10/10`. Pushed record updates were not part of
-that verification and are not shipped in this release; the verification
-account and record ID are intentionally omitted.
+The implementation was verified live on 2026-12-04: password login with a
+remote CAPTCHA provider, anonymous problem JSON fetch, and a `P1001` C++20 O2
+submission reaching `Accepted 10/10`. Pushed record updates were not part of
+that verification and are not shipped in this release; the verification account
+and record ID are intentionally omitted.
 
 ## Scope
 
@@ -36,8 +36,10 @@ runtime catalog, the submission builder and executor, and the judge observer.
 Answer-file submission, contest submission, alternate login providers, pushed
 record updates, and unverified interactive challenge protocols are out of
 scope. LGC bundles no local CAPTCHA recognition model and makes no GPU
-assumption: the default multimodal provider performs a remote API call, while
-the command provider can run a user-supplied executable or custom model.
+assumption: the default OCR provider (`lgc.captcha.ocr`) and the alternative
+multimodal provider (`lgc.captcha.multimodal`) perform remote API calls, while
+the command provider (`lgc.captcha.command`) runs a user-supplied executable or
+custom model.
 
 ## Component model
 
@@ -149,7 +151,7 @@ while implementation decisions evolve.
 | Problem model | Problem identity, optional content, and the problem-loader boundary | [lib/problem.md](design/lib/problem.md) |
 | Submission | Parameter construction, serialization, CAPTCHA retry, and execution | [lib/submission.md](design/lib/submission.md) |
 | Judge observation | Record snapshots, reduction, polling, and timeout semantics; pushed updates are deferred | [lib/judge.md](design/lib/judge.md) |
-| CAPTCHA providers | Shared solver contract, external-command implementation, and multimodal-API implementation; no recognition model is bundled | [plugin/captcha.md](design/plugin/captcha.md) |
+| CAPTCHA providers | Shared solver contract, OCR API, multimodal API, and external-command implementations; no recognition model is bundled | [plugin/captcha.md](design/plugin/captcha.md) |
 
 ## End-to-end flows
 
@@ -190,9 +192,10 @@ Two rules apply to every flow:
   secrets. They are never included in normal output, errors, metrics, or
   documentation. A password is never accepted as an ordinary command-line
   argument.
-- No local CAPTCHA recognition model is bundled. The command provider runs a
-  user-supplied executable through a fixed contract; the multimodal provider
-  performs one remote API call. Neither path assumes local GPU hardware.
+- No local CAPTCHA recognition model is bundled. The OCR and multimodal
+  providers perform remote API calls; the command provider runs a
+  user-supplied executable through a fixed contract. None of these paths
+  assumes local GPU hardware.
 - `lib` has no process-global mutable state. `cmd` owns process lifetime and
   selected provider lifetime.
 - Plugin selection is deterministic. Missing, duplicate, or incompatible
@@ -218,25 +221,27 @@ Two rules apply to every flow:
    implementations. CAPTCHA recognition, session persistence, and optional
    problem-content loading are replaceable boundaries. The record-update port
    remains reserved, but no provider ships in this release.
-6. CAPTCHA has two interchangeable implementations: a trusted external command
-   that receives an image path, and an OpenAI-compatible multimodal API client.
-   The generated configuration selects the multimodal provider by default. No
-   local recognition model is bundled; the command provider runs only a
-   user-supplied executable. The selected implementation never changes
-   submission retry policy.
+6. CAPTCHA has three interchangeable implementations behind `CaptchaSolver`: a
+   remote OCR API client (`lgc.captcha.ocr`, the default in generated
+   configuration), a remote multimodal model API client
+   (`lgc.captcha.multimodal`), and a trusted external command
+   (`lgc.captcha.command`). Users may select a single provider or alternate
+   explicitly across configured providers via `captcha_strategy: "round_robin"`.
+   No local recognition model is bundled; the selected implementation never
+   changes submission retry policy.
 7. `cmd` composes resources before execution and runs exactly one command. Its
    argument, configuration, resource, and executor layers communicate in one
    direction; the executor never reads arguments or configuration again.
 8. CAPTCHA tooling is hardware-neutral. The command-provider contract lets a
    user install any external recognizer, including a CPU-trained model, without
-   changing LGC; the default multimodal provider does no local inference.
+   changing LGC; the remote OCR and multimodal providers do no local inference.
 
 ## Open technical risks
 
 - CAPTCHA recognition quality remains empirical. No model is bundled; the
-  multimodal provider adds network latency, cost, and explicit image egress,
-  while a user-supplied command recognizer must be evaluated and operated by
-  the caller.
+  remote OCR and multimodal providers add network latency, cost, and explicit
+  image egress, while a user-supplied command recognizer must be evaluated and
+  operated by the caller.
 - Upstream request and response shapes can change. Runtime route templates are
   refreshed from `GET /_lfe/config/auth`, but the parser still relies on the
   observed document shape.

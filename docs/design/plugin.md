@@ -8,8 +8,8 @@ creating a dependency from the common library back to a provider.
 
 Plugins may:
 
-- recognize a CAPTCHA image through a trusted external command or a
-  multimodal API;
+- recognize a CAPTCHA image through a remote OCR API, a remote multimodal API,
+  or a trusted external command;
 - load and persist an explicit session snapshot;
 - load optional problem content;
 - in a future release, supply optional judge-record updates. This build ships
@@ -66,11 +66,12 @@ when a login or submission needs a challenge. Each challenge and answer is
 single-use. The answer is validated again by the shared
 `captcha.NormalizeAnswer` contract after the solver returns.
 
-The first release provides an external-command solver and a multimodal-API
-solver. Their shared contract and implementation details are in
-[captcha.md](plugin/captcha.md). The generated configuration selects the
-multimodal provider by default. No local recognition model is bundled; the
-command provider runs only a user-supplied executable.
+The first release provides an OCR API solver (`lgc.captcha.ocr`), a
+multimodal-API solver (`lgc.captcha.multimodal`), and an external-command
+solver (`lgc.captcha.command`). Their shared contract and implementation
+details are in [captcha.md](plugin/captcha.md). The generated configuration
+selects the OCR provider by default. No local recognition model is bundled;
+the command provider runs only a user-supplied executable.
 
 ### Session store
 
@@ -219,7 +220,8 @@ determine runtime behavior.
 
 | Capability | Provider ID | Status | Purpose |
 |---|---|---|---|
-| CAPTCHA | `lgc.captcha.multimodal` | Default in generated configuration | Sends the image and a constrained prompt to an OpenAI-compatible multimodal API |
+| CAPTCHA | `lgc.captcha.ocr` | Default in generated configuration | Sends the image to a remote OCR API backend (DeepSeek `/v1/tools/ocr`) |
+| CAPTCHA | `lgc.captcha.multimodal` | Alternative | Sends the image and a constrained prompt to a multimodal model API (`chat_completions`, `responses`, or `anthropics`) |
 | CAPTCHA | `lgc.captcha.command` | Alternative | Writes the challenge image and invokes a configured trusted program with its path |
 | Session store | `lgc.sessionstore.file` | Yes | Atomic, permission-restricted local snapshots |
 | Record updates | none | Deferred | `plugins.record_update` must be empty; polling is the only observation path |
@@ -227,8 +229,8 @@ determine runtime behavior.
 
 No local CAPTCHA recognition model ships with LGC. The command provider is a
 generic contract for a user-supplied executable or custom model; the user is
-responsible for its behavior and hardware requirements. The multimodal
-provider performs a remote API call and does not run a model locally.
+responsible for its behavior and hardware requirements. The OCR and multimodal
+providers perform remote API calls and do not run models locally.
 
 Exact provider IDs are compatibility commitments once persisted in user
 configuration. Test providers are not part of the distribution manifest. The
@@ -242,15 +244,16 @@ and extension API version. Configuration is scoped to the provider:
 ```json
 {
   "plugins": {
-    "captcha": "lgc.captcha.multimodal",
+    "captcha": "lgc.captcha.ocr",
     "session_store": "lgc.sessionstore.file",
     "record_update": "",
     "problem_loader": "lgc.problem.http"
   },
   "plugin_config": {
-    "lgc.captcha.multimodal": {
-      "endpoint": "https://<model-endpoint>/v1/chat/completions",
-      "model": "<model-name>",
+    "lgc.captcha.ocr": {
+      "base_url": "https://api.deepseek.com",
+      "api": "deepseek",
+      "purpose": "text_recognition",
       "api_key_ref": "env:<API_KEY_VARIABLE>",
       "timeout": "60s"
     }
@@ -329,9 +332,9 @@ new compatibility rules. It should not silently change the in-process ports.
 - A session-store plugin owns persistence but not password collection.
 - The CAPTCHA plugin sees one image and returns one answer; it does not receive
   the password or authenticated session state. The command provider receives a
-  restrictive temporary path, not a reusable session file. The multimodal
-  provider receives image bytes and a resolved model credential, never Luogu
-  session state.
+  restrictive temporary path, not a reusable session file. The OCR and
+  multimodal providers receive image bytes and a resolved API credential, never
+  Luogu session state.
 - The problem-loader plugin gets authorized HTTP access but cannot ask the
   submission core to resubmit or change final parameters.
 - Record updates are not available in this build. If reintroduced, they must
@@ -340,8 +343,9 @@ new compatibility rules. It should not silently change the in-process ports.
 - Provider configuration paths are resolved according to an explicit policy;
   plugins do not inherit process-global home-directory assumptions.
 - No CAPTCHA recognition model is bundled. The command provider treats the
-  external executable as trusted user code; the multimodal provider sends one
-  image to its configured API. Neither path assumes local GPU hardware.
+  external executable as trusted user code; the OCR and multimodal providers
+  send one image to their configured APIs. None of these paths assumes local
+  GPU hardware.
 
 ## Contract tests
 

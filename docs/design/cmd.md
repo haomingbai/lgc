@@ -179,6 +179,8 @@ lib/
 plugin/
   captcha/command/
   captcha/multimodal/
+  captcha/ocr/
+  internal/pluginutil/
   problem/http/
   sessionstore/file/
 ```
@@ -216,20 +218,36 @@ listed single-letter shorthand is equivalent.
 | `--request-timeout <duration>` | Bound for one HTTP exchange; must be positive. |
 | `--judge-timeout <duration>` | Bound for record observation; must be positive. |
 | `--poll-interval <duration>` | Initial record-poll delay; must be positive. |
-| `--captcha-provider <id>` | Select the CAPTCHA provider. |
+| `--captcha-provider <id>` | Select the CAPTCHA provider (`lgc.captcha.ocr`, `lgc.captcha.multimodal`, or `lgc.captcha.command`). |
+| `--captcha-strategy <mode>` | CAPTCHA provider strategy: `single` (default) or `round_robin`. |
+| `--captcha-providers <id>` | CAPTCHA provider IDs for `round_robin` strategy; repeatable. |
 | `--captcha-retries <n>` | Fresh submission-challenge retry bound; must not be negative. |
-| `--captcha-command <path>` | Executable for the command CAPTCHA provider. |
-| `--captcha-arg <value>` | Argument for the command provider; repeatable. Exactly one argument must be `{image}`. |
-| `--captcha-endpoint <url>` | Endpoint for the multimodal CAPTCHA provider. |
-| `--captcha-model <name>` | Model name for the multimodal CAPTCHA provider. |
-| `--captcha-api-key-env <name>` | Environment variable name whose value is the multimodal API credential; stored as `env:<name>`. |
-| `--captcha-thinking` | Enable model thinking for the multimodal provider (disabled by default). Enabling it also sets a 4096-token output budget so the reasoning phase can finish and still emit the structured answer. |
+| `--captcha-command <path>` | Executable for `lgc.captcha.command`. |
+| `--captcha-arg <value>` | Argument for `lgc.captcha.command`; repeatable. Exactly one argument must be `{image}`. |
+| `--captcha-endpoint <url>` | Explicit endpoint URL for the selected API CAPTCHA provider (`lgc.captcha.ocr` or `lgc.captcha.multimodal`). |
+| `--captcha-api-key-env <name>` | Environment variable holding the API credential for the selected API CAPTCHA provider; stored as `env:<name>`. |
+| `--captcha-model <name>` | Model name for `lgc.captcha.multimodal` (alias of `--captcha-multimodal-model`). |
+| `--captcha-thinking` | Enable model thinking for `lgc.captcha.multimodal` (alias of `--captcha-multimodal-thinking`; sets a 4096-token output budget). |
+| `--captcha-ocr-base-url <url>` | Base URL for `lgc.captcha.ocr` (clears any configured explicit `endpoint`). |
+| `--captcha-ocr-api <name>` | OCR API backend for `lgc.captcha.ocr`: `deepseek`. |
+| `--captcha-ocr-purpose <mode>` | OCR purpose for `lgc.captcha.ocr`: `text_recognition` or `rich_layout_recognition`. |
+| `--captcha-ocr-api-key-env <name>` | Environment variable holding the API key for `lgc.captcha.ocr`. |
+| `--captcha-ocr-retries <n>` | Transport retry bound for `lgc.captcha.ocr`. |
+| `--captcha-multimodal-base-url <url>` | Base URL for `lgc.captcha.multimodal` (clears any configured explicit `endpoint`). |
+| `--captcha-multimodal-api <name>` | Multimodal API protocol: `chat_completions`, `responses`, or `anthropics`. |
+| `--captcha-multimodal-model <name>` | Model name for `lgc.captcha.multimodal`. |
+| `--captcha-multimodal-api-key-env <name>` | Environment variable holding the API key for `lgc.captcha.multimodal`. |
+| `--captcha-multimodal-thinking` | Enable model thinking for `lgc.captcha.multimodal` (sets a 4096-token output budget). |
+| `--captcha-multimodal-retries <n>` | Transport retry bound for `lgc.captcha.multimodal`. |
 | `-h`, `--help` | Show help, or help for the selected command. |
 
-The CAPTCHA option groups are provider-specific: command options require
-`lgc.captcha.command`, and multimodal options require
-`lgc.captcha.multimodal`. Supplying a group for the other selected provider is
-a usage error.
+The CAPTCHA option groups are provider-specific: `--captcha-command` and
+`--captcha-arg` require `lgc.captcha.command`; `--captcha-endpoint` and
+`--captcha-api-key-env` require `lgc.captcha.ocr` or `lgc.captcha.multimodal`;
+`--captcha-ocr-*` flags require `lgc.captcha.ocr` or `round_robin` strategy;
+`--captcha-model`, `--captcha-thinking`, and `--captcha-multimodal-*` flags
+require `lgc.captcha.multimodal` or `round_robin` strategy. Supplying a flag
+incompatible with the selected provider/strategy is a usage error.
 
 ### Command options
 
@@ -322,9 +340,11 @@ configuration uses roaming AppData, while session snapshots use local AppData.
 | `judge_timeout` | duration | `180s` | Bound for terminal observation. |
 | `poll_interval` | duration | `1s` | Initial record-poll delay; polling backs off with jitter. |
 | `captcha_retries` | integer | `2` | Fresh submission-challenge retry bound; must not be negative. |
+| `captcha_strategy` | string | `single` | CAPTCHA selection strategy: `single` or `round_robin`. |
+| `captcha_providers` | array of strings | unset | Provider IDs used when `captcha_strategy` is `round_robin` (defaults to `["lgc.captcha.ocr", "lgc.captcha.multimodal"]` when omitted). |
 | `session_dir` | string | unset | Session snapshot directory. When unset, the platform state directory is used: `XDG_STATE_HOME/lgc/sessions` or `~/.local/state/lgc/sessions` on Linux, `~/Library/Application Support/lgc/sessions` on macOS, and `%LOCALAPPDATA%\lgc\sessions` on Windows. |
 | `language` | string | unset | Default language ID or name for `submit`. |
-| `plugins.captcha` | string | `lgc.captcha.multimodal` | Selected CAPTCHA provider. |
+| `plugins.captcha` | string | `lgc.captcha.ocr` | Selected CAPTCHA provider for `single` strategy. |
 | `plugins.session_store` | string | `lgc.sessionstore.file` | Selected session store. |
 | `plugins.record_update` | string | unset | Must be empty in this build; non-empty values are rejected because pushed updates are deferred. |
 | `plugins.problem_loader` | string | `lgc.problem.http` | Selected problem-content loader. |
@@ -338,16 +358,18 @@ explicitly:
   "profile": "default",
   "account": "<account>",
   "language": "C++20",
+  "captcha_strategy": "single",
   "plugins": {
-    "captcha": "lgc.captcha.multimodal",
+    "captcha": "lgc.captcha.ocr",
     "session_store": "lgc.sessionstore.file",
     "record_update": "",
     "problem_loader": "lgc.problem.http"
   },
   "plugin_config": {
-    "lgc.captcha.multimodal": {
-      "endpoint": "https://<model-endpoint>/v1/chat/completions",
-      "model": "<model-name>",
+    "lgc.captcha.ocr": {
+      "base_url": "https://api.deepseek.com",
+      "api": "deepseek",
+      "purpose": "text_recognition",
       "api_key_ref": "env:<API_KEY_VARIABLE>",
       "timeout": "60s"
     }
@@ -355,8 +377,9 @@ explicitly:
 }
 ```
 
-The generated default configuration includes defaults for the multimodal
-CAPTCHA provider, the file store, and the HTTP problem loader. The
+The generated default configuration includes defaults for the OCR CAPTCHA
+provider (`lgc.captcha.ocr`), the multimodal CAPTCHA provider
+(`lgc.captcha.multimodal`), the file store, and the HTTP problem loader. The
 external-command CAPTCHA provider has no default program and must be configured
 explicitly. Provider-specific fields are documented in the
 [CAPTCHA](plugin/captcha.md), [problem-loader](lib/problem.md), and plugin
@@ -673,8 +696,10 @@ The stable error categories are `usage`, `unauthenticated`, `plugin`,
 `deadline_exceeded`, and `internal`.
 
 An error raised before the executor (during argument parsing, configuration
-reading, or resource generation) is reported as a diagnostic on standard error
-and uses the same exit mapping, but it does not produce a JSON envelope.
+reading, or resource generation) flows through the executor's `WriteError`
+formatter and uses the same exit mapping: when `--json` (or `problem --raw`) is
+active, it emits the versioned JSON error envelope on standard output;
+otherwise it writes a diagnostic on standard error.
 
 ## Exit status
 
@@ -701,8 +726,9 @@ The mapping is implemented by stable error category:
 - Credentials and CAPTCHA answers are transient and never serialized. The
   password is never accepted in `os.Args`, never written to configuration, and
   never included in output or errors.
-- Exactly one CAPTCHA provider is selected; there is no implicit fallback
-  between the external-command provider and the remote multimodal provider.
+- CAPTCHA provider selection is explicit (`single` selects one provider;
+  `round_robin` alternates across the configured provider list); there is no
+  implicit silent fallback between providers.
 - Session snapshots are secret state, not configuration. The file store writes
   them atomically with owner-only permissions and treats the envelope as opaque
   bytes.
@@ -716,8 +742,8 @@ The mapping is implemented by stable error category:
 - `plugins.record_update` must be empty. Polling is the only observation path;
   pushed record updates are deferred.
 - No CAPTCHA recognition model is bundled. The command provider runs only a
-  user-supplied executable; the multimodal provider performs a remote API call.
-  Neither path assumes local GPU hardware.
+  user-supplied executable; the OCR and multimodal providers perform remote API
+  calls. None of these paths assumes local GPU hardware.
 
 ## Tests
 

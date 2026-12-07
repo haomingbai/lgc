@@ -7,16 +7,20 @@ library owns challenge acquisition, session-state updates, expiry, and the
 decision to retry a login or submission. A provider owns only image-to-answer
 conversion.
 
-The first release has two implementations behind the same interface:
+The release has three implementations behind the same interface:
 
 | Provider ID | Strategy | Generated-config role | Detailed design |
 |---|---|---|---|
-| `lgc.captcha.multimodal` | Send the image and a constrained prompt to an OpenAI-compatible multimodal API | Default | [captcha-multimodal.md](captcha-multimodal.md) |
+| `lgc.captcha.ocr` | Send the image to a remote OCR API backend (DeepSeek `/v1/tools/ocr`) | Default | [captcha-ocr.md](captcha-ocr.md) |
+| `lgc.captcha.multimodal` | Send the image and a constrained prompt to a remote multimodal model API (`chat_completions`, `responses`, or `anthropics`) | Alternative | [captcha-multimodal.md](captcha-multimodal.md) |
 | `lgc.captcha.command` | Write the image to a private temporary path and invoke a trusted configured program | Alternative; runs a user-supplied executable | [captcha-command.md](captcha-command.md) |
 
-The configuration selects exactly one provider. It is used by `login` and by
-the conditional submission CAPTCHA branch. The library does not silently fall
-back to another solver because the two strategies have different privacy,
+By default (`captcha_strategy: "single"`), configuration selects one provider
+for `login` and the conditional submission CAPTCHA branch. Users may also opt
+into `captcha_strategy: "round_robin"` to alternate explicitly across a
+configured list of providers (`captcha_providers`, defaulting to
+`["lgc.captcha.ocr", "lgc.captcha.multimodal"]`). The library never silently
+falls back to another solver because the strategies have different privacy,
 latency, hardware, and failure behavior.
 
 ## Common interface
@@ -50,18 +54,21 @@ provider must copy it if work continues beyond return.
 ```mermaid
 flowchart LR
     Core["auth / submission core"] -->|"one challenge"| Port["CaptchaSolver"]
-    Port --> Command["command provider"]
+    Port --> OCR["OCR provider"]
     Port --> Model["multimodal provider"]
-    Command -->|"image path"| Program["external program"]
+    Port --> Command["command provider"]
+    OCR -->|"image"| OCRAPI["OCR API"]
     Model -->|"image + prompt"| API["multimodal API"]
-    Program -->|"one answer"| Port
+    Command -->|"image path"| Program["external program"]
+    OCRAPI -->|"one answer"| Port
     API -->|"one answer"| Port
+    Program -->|"one answer"| Port
     Port -->|"answer or error"| Core
 ```
 
 ## Answer contract
 
-Both providers return the same value shape, and the core applies the same
+All three providers return the same value shape, and the core applies the same
 validation through `captcha.NormalizeAnswer`:
 
 - output must be valid UTF-8;
@@ -83,8 +90,29 @@ it receives. A custom provider cannot bypass the final answer constraints.
 
 ## Configuration
 
-Provider selection is explicit. The generated default selects the remote
-multimodal provider:
+Provider selection is explicit. The generated default selects the remote OCR
+provider:
+
+```json
+{
+  "captcha_strategy": "single",
+  "plugins": {
+    "captcha": "lgc.captcha.ocr"
+  },
+  "plugin_config": {
+    "lgc.captcha.ocr": {
+      "base_url": "https://api.deepseek.com",
+      "api": "deepseek",
+      "purpose": "text_recognition",
+      "api_key_ref": "env:LGC_CAPTCHA_API_KEY",
+      "timeout": "60s"
+    }
+  }
+}
+```
+
+The multimodal model provider is also pre-populated with defaults and can be
+selected explicitly:
 
 ```json
 {
@@ -93,7 +121,8 @@ multimodal provider:
   },
   "plugin_config": {
     "lgc.captcha.multimodal": {
-      "endpoint": "https://<model-endpoint>/v1/chat/completions",
+      "base_url": "https://api.deepseek.com",
+      "api": "chat_completions",
       "model": "<model-name>",
       "api_key_ref": "env:<API_KEY_VARIABLE>",
       "timeout": "60s"
@@ -156,24 +185,24 @@ host and passed only to the selected provider.
 | Login challenge answer rejected | The authentication flow obtains a fresh challenge while login attempts remain |
 | Submission CAPTCHA retry rejected | `SubmissionExecutor` stops after its retry bound; it does not submit again |
 
-A transient failure inside the multimodal HTTP client may be retried within
-that solver call. That retry reuses the existing image and does not resend the
-Luogu submission.
+A transient failure inside the OCR or multimodal HTTP client may be retried
+within that solver call. That retry reuses the existing image and does not
+resend the Luogu submission.
 
 ## Hardware and privacy
 
 - No local recognition model is bundled. The command provider runs a
   user-supplied executable and makes no assumption about the program's
   implementation or hardware; the user is responsible for it.
-- The multimodal provider does not run a local CV model and therefore assumes
-  no local accelerator. It sends the challenge image to the configured remote
-  endpoint, which is an explicit user choice.
-- Neither implementation receives the account password or authenticated Luogu
-  session state.
+- The OCR and multimodal providers do not run a local CV model and therefore
+  assume no local accelerator. They send the challenge image to the configured
+  remote endpoint, which is an explicit user choice.
+- None of the implementations receives the account password or authenticated
+  Luogu session state.
 - The command provider treats the program as trusted local code and passes only
   a restrictive image path plus explicitly configured arguments.
-- The multimodal provider uses HTTPS with normal certificate verification and
-  rejects redirects.
+- The OCR and multimodal providers use HTTPS with normal certificate
+  verification and reject redirects.
 - Images, answers, API credentials, process arguments containing secrets, and
   raw provider responses never appear in normal output or errors.
 - Challenge files and in-memory image copies are removed after each attempt.
@@ -184,7 +213,7 @@ Luogu submission.
 The package tests cover the implemented subset of these expectations; every
 provider change must preserve the full contract.
 
-- Both providers satisfy the same challenge and answer contract.
+- All providers satisfy the same challenge and answer contract.
 - Empty, multiline, internal-whitespace, control-character, and oversized
   answers fail.
 - Surrounding whitespace is handled consistently.

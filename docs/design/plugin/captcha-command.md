@@ -146,8 +146,9 @@ program, select the provider explicitly and supply at least `executable` and
 variables the program needs; the child starts with an otherwise empty
 environment.
 
-The multimodal provider is the generated default and is intended for
-deployments where an API credential and remote image egress are acceptable.
+The OCR (`lgc.captcha.ocr`, default) and multimodal (`lgc.captcha.multimodal`)
+providers are intended for deployments where an API credential and remote image
+egress are acceptable.
 
 ## Errors
 
