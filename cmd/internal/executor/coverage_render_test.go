@@ -147,6 +147,137 @@ func TestCoverageRenderSubmitBranches(t *testing.T) {
 	}
 }
 
+func TestCoverageRenderSubmitCompileErrorAndZeroMetrics(t *testing.T) {
+	var output bytes.Buffer
+	renderSubmit(&output, submitData{
+		ProblemID:      "P4",
+		RID:            "44",
+		Verdict:        "Compile Error",
+		Status:         2,
+		Terminal:       true,
+		CompileSuccess: false,
+		CompileMessage: "  main.cpp:1:1: error: expected ';'\n  ",
+		Score:          0,
+	})
+	text := output.String()
+	for _, expected := range []string{
+		"Submitted P4: RID 44",
+		"Verdict: Compile Error (status 2)",
+		"Terminal: yes",
+		"Compile: failed",
+		"Compile message:\nmain.cpp:1:1: error: expected ';'\n",
+		"Score: 0",
+	} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("compile error output misses %q: %q", expected, text)
+		}
+	}
+	for _, unexpected := range []string{"Compile: success", "Time:", "Memory:", "Finished cases:"} {
+		if strings.Contains(text, unexpected) {
+			t.Fatalf("compile error output unexpectedly contains %q: %q", unexpected, text)
+		}
+	}
+
+	output.Reset()
+	renderSubmit(&output, submitData{
+		ProblemID:         "P5",
+		RID:               "45",
+		Verdict:           "Wrong Answer",
+		Status:            6,
+		Terminal:          true,
+		CompileSuccess:    true,
+		Score:             0,
+		TimeMS:            0,
+		MemoryKB:          512,
+		FinishedCaseCount: 3,
+	})
+	text = output.String()
+	for _, expected := range []string{
+		"Verdict: Wrong Answer (status 6)",
+		"Terminal: yes",
+		"Compile: success",
+		"Score: 0",
+		"Time: 0 ms",
+		"Memory: 512 KB",
+		"Finished cases: 3",
+	} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("wrong answer output misses %q: %q", expected, text)
+		}
+	}
+	if strings.Contains(text, "Compile: failed") || strings.Contains(text, "Compile message:") {
+		t.Fatalf("wrong answer output unexpectedly contains compile failure: %q", text)
+	}
+}
+
+func TestCoverageSubmitDataMarshalJSONZeroMetrics(t *testing.T) {
+	ceBytes, err := json.Marshal(submitData{
+		ProblemID:      "P4",
+		RID:            "44",
+		SubmitAccepted: true,
+		Status:         2,
+		Verdict:        "Compile Error",
+		Terminal:       true,
+		CompileSuccess: false,
+		CompileMessage: "syntax error",
+		Score:          0,
+	})
+	if err != nil {
+		t.Fatalf("marshal compile error: %v", err)
+	}
+	var ceMap map[string]any
+	if err := json.Unmarshal(ceBytes, &ceMap); err != nil {
+		t.Fatalf("unmarshal compile error: %v", err)
+	}
+	for _, key := range []string{"compile_success", "compile_message", "score", "time_ms", "memory_kb", "finished_case_count"} {
+		if _, ok := ceMap[key]; !ok {
+			t.Fatalf("terminal compile error JSON missing %q: %s", key, ceBytes)
+		}
+	}
+	if ceMap["compile_success"] != false || ceMap["compile_message"] != "syntax error" || ceMap["score"] != float64(0) {
+		t.Fatalf("unexpected compile error JSON fields: %s", ceBytes)
+	}
+
+	pendingBytes, err := json.Marshal(submitData{
+		ProblemID:      "P2",
+		RID:            "42",
+		SubmitAccepted: true,
+		Status:         1,
+		Terminal:       false,
+	})
+	if err != nil {
+		t.Fatalf("marshal pending: %v", err)
+	}
+	var pendingMap map[string]any
+	if err := json.Unmarshal(pendingBytes, &pendingMap); err != nil {
+		t.Fatalf("unmarshal pending: %v", err)
+	}
+	for _, key := range []string{"compile_success", "compile_message", "score", "time_ms", "memory_kb", "finished_case_count"} {
+		if _, ok := pendingMap[key]; ok {
+			t.Fatalf("non-terminal JSON unexpectedly contains %q: %s", key, pendingBytes)
+		}
+	}
+
+	waitingBytes, err := json.Marshal(submitData{
+		ProblemID:      "P1",
+		RID:            "41",
+		SubmitAccepted: true,
+		Waiting:        true,
+	})
+	if err != nil {
+		t.Fatalf("marshal waiting: %v", err)
+	}
+	var waitingMap map[string]any
+	if err := json.Unmarshal(waitingBytes, &waitingMap); err != nil {
+		t.Fatalf("unmarshal waiting: %v", err)
+	}
+	for _, key := range []string{"compile_success", "compile_message", "score", "time_ms", "memory_kb", "finished_case_count"} {
+		if _, ok := waitingMap[key]; ok {
+			t.Fatalf("waiting JSON unexpectedly contains %q: %s", key, waitingBytes)
+		}
+	}
+}
+
 func TestCoverageRenderProblemEmpty(t *testing.T) {
 	var output bytes.Buffer
 	renderProblem(&output, problemData{ID: "P1000"})

@@ -1,6 +1,9 @@
 package executor
 
 import (
+	"encoding/json"
+	"strings"
+
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/judge"
 )
@@ -31,10 +34,55 @@ type submitData struct {
 	Terminal          bool   `json:"terminal"`
 	Waiting           bool   `json:"waiting,omitempty"`
 	CompileSuccess    bool   `json:"compile_success,omitempty"`
+	CompileMessage    string `json:"compile_message,omitempty"`
 	Score             int    `json:"score,omitempty"`
 	TimeMS            int    `json:"time_ms,omitempty"`
 	MemoryKB          int    `json:"memory_kb,omitempty"`
 	FinishedCaseCount int    `json:"finished_case_count,omitempty"`
+}
+
+// MarshalJSON emits terminal verdict metrics even when zero-valued while
+// omitting unset zero values on pending or non-awaited results.
+func (s submitData) MarshalJSON() ([]byte, error) {
+	if !s.Terminal || s.Waiting {
+		type submitDataAlias submitData
+		return json.Marshal(submitDataAlias(s))
+	}
+	return json.Marshal(struct {
+		ProblemID         string `json:"problem_id"`
+		RID               string `json:"rid,omitempty"`
+		SubmitAccepted    bool   `json:"submit_accepted"`
+		LanguageID        int    `json:"language_id,omitempty"`
+		O2Requested       bool   `json:"o2_requested"`
+		O2Effective       bool   `json:"o2_effective"`
+		Status            int    `json:"status"`
+		Verdict           string `json:"verdict,omitempty"`
+		Terminal          bool   `json:"terminal"`
+		Waiting           bool   `json:"waiting,omitempty"`
+		CompileSuccess    bool   `json:"compile_success"`
+		CompileMessage    string `json:"compile_message,omitempty"`
+		Score             int    `json:"score"`
+		TimeMS            int    `json:"time_ms"`
+		MemoryKB          int    `json:"memory_kb"`
+		FinishedCaseCount int    `json:"finished_case_count"`
+	}{
+		ProblemID:         s.ProblemID,
+		RID:               s.RID,
+		SubmitAccepted:    s.SubmitAccepted,
+		LanguageID:        s.LanguageID,
+		O2Requested:       s.O2Requested,
+		O2Effective:       s.O2Effective,
+		Status:            s.Status,
+		Verdict:           s.Verdict,
+		Terminal:          s.Terminal,
+		Waiting:           s.Waiting,
+		CompileSuccess:    s.CompileSuccess,
+		CompileMessage:    s.CompileMessage,
+		Score:             s.Score,
+		TimeMS:            s.TimeMS,
+		MemoryKB:          s.MemoryKB,
+		FinishedCaseCount: s.FinishedCaseCount,
+	})
 }
 
 // problemContentData is the safe problem statement representation.
@@ -109,6 +157,7 @@ func applyRecord(data *submitData, record judge.JudgeRecord) {
 	}
 	data.Terminal = record.Status.Terminal
 	data.CompileSuccess = record.Compile.Success
+	data.CompileMessage = strings.TrimSpace(record.Compile.Message)
 	data.Score = record.Judge.Score
 	data.TimeMS = record.Judge.Time
 	data.MemoryKB = record.Judge.Memory

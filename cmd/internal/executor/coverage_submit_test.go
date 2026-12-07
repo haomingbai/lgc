@@ -36,6 +36,20 @@ func covExecutorNewSubmitServer(
 	recordStatus int,
 ) *covExecutorSubmitServer {
 	t.Helper()
+	recordJSON := fmt.Sprintf(`{"status":200,"data":{"record":{`+
+		`"id":"12345","status":%d,"language":2,"enableO2":true,`+
+		`"score":100,"time":10,"memory":1024,`+
+		`"detail":{"compileResult":{"success":true,"message":"ok","opt2":true},`+
+		`"judgeResult":{"finishedCaseCount":5,"status":%d,`+
+		`"time":10,"memory":1024,"score":100}}}}}`, recordStatus, recordStatus)
+	return covExecutorNewSubmitServerWithRecord(t, recordJSON)
+}
+
+func covExecutorNewSubmitServerWithRecord(
+	t *testing.T,
+	recordJSON string,
+) *covExecutorSubmitServer {
+	t.Helper()
 	fixture := &covExecutorSubmitServer{}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -51,12 +65,7 @@ func covExecutorNewSubmitServer(
 		case r.Method == http.MethodGet && r.URL.Path == "/record/12345":
 			fixture.recordCalls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"status":200,"data":{"record":{`+
-				`"id":"12345","status":%d,"language":2,"enableO2":true,`+
-				`"score":100,"time":10,"memory":1024,`+
-				`"detail":{"compileResult":{"success":true,"message":"ok","opt2":true},`+
-				`"judgeResult":{"finishedCaseCount":5,"status":%d,`+
-				`"time":10,"memory":1024,"score":100}}}}}`, recordStatus, recordStatus)
+			fmt.Fprint(w, recordJSON)
 		default:
 			http.NotFound(w, r)
 		}
@@ -378,5 +387,160 @@ func TestCoverageSubmitSaveWarningKeepsSuccess(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "warning: could not save the session snapshot") {
 		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+func covExecutorTerminalRecordBundle(
+	t *testing.T,
+	recordJSON string,
+	outputJSON bool,
+) *resources.ExecutionResources {
+	t.Helper()
+	fixture := covExecutorNewSubmitServerWithRecord(t, recordJSON)
+	catalog := covExecutorCatalog(t)
+	restored := covExecutorAuthenticatedSession(t, fixture.server.URL)
+	observer := judge.NewJudgeObserver(
+		restored,
+		catalog,
+		"/record/{id}",
+		nil,
+		judge.ObservationPolicy{
+			InitialPollDelay: time.Millisecond,
+			MaxPollDelay:     2 * time.Millisecond,
+			PollTimeout:      20 * time.Millisecond,
+		},
+	)
+	bundle := covExecutorSubmitResources(
+		restored,
+		&covExecutorStore{},
+		catalog,
+		observer,
+		resources.SubmitPlan{
+			ProblemID: "P1001",
+			Language:  "C++20",
+			Wait:      true,
+		},
+	)
+	bundle.OutputJSON = outputJSON
+	return bundle
+}
+
+func TestCoverageSubmitCompileErrorTextAndJSON(t *testing.T) {
+	recordJSON := `{"status":200,"data":{"record":{` +
+		`"id":"12345","status":2,"language":2,"enableO2":true,` +
+		`"score":0,"time":0,"memory":0,` +
+		`"detail":{"compileResult":{"success":false,"message":"syntax error\n","opt2":false},` +
+		`"judgeResult":{"finishedCaseCount":0,"status":2,"time":0,"memory":0,"score":0}}}}}`
+
+	result, exitCode, stdout, stderr := executeBundle(
+		t,
+		covExecutorTerminalRecordBundle(t, recordJSON, false),
+	)
+	if exitCode != ExitSuccess {
+		t.Fatalf("text exit = %d, stderr = %s", exitCode, stderr)
+	}
+	data, ok := result.Data.(submitData)
+	if !ok || data.Status != 2 || !data.Terminal || data.CompileSuccess ||
+		data.CompileMessage != "syntax error" || data.Score != 0 {
+		t.Fatalf("compile error data = %+v", result.Data)
+	}
+	for _, expected := range []string{
+		"Verdict: Compile Error (status 2)",
+		"Terminal: yes",
+		"Compile: failed",
+		"Compile message:\nsyntax error\n",
+		"Score: 0",
+	} {
+		if !strings.Contains(stdout, expected) {
+			t.Fatalf("text stdout misses %q: %q", expected, stdout)
+		}
+	}
+
+	_, exitCode, stdout, stderr = executeBundle(
+		t,
+		covExecutorTerminalRecordBundle(t, recordJSON, true),
+	)
+	if exitCode != ExitSuccess {
+		t.Fatalf("json exit = %d, stderr = %s", exitCode, stderr)
+	}
+	var envelope struct {
+		OK   bool           `json:"ok"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
+		t.Fatalf("decode JSON envelope: %v (%q)", err, stdout)
+	}
+	if !envelope.OK {
+		t.Fatalf("envelope not OK: %s", stdout)
+	}
+	if v, ok := envelope.Data["compile_success"]; !ok || v != false {
+		t.Fatalf("compile_success = %v (present=%t), want false: %s", v, ok, stdout)
+	}
+	if v, ok := envelope.Data["compile_message"]; !ok || v != "syntax error" {
+		t.Fatalf("compile_message = %v (present=%t), want syntax error: %s", v, ok, stdout)
+	}
+	if v, ok := envelope.Data["score"]; !ok || v != float64(0) {
+		t.Fatalf("score = %v (present=%t), want 0: %s", v, ok, stdout)
+	}
+	for _, zeroKey := range []string{"time_ms", "memory_kb", "finished_case_count"} {
+		if v, ok := envelope.Data[zeroKey]; !ok || v != float64(0) {
+			t.Fatalf("%s = %v (present=%t), want 0: %s", zeroKey, v, ok, stdout)
+		}
+	}
+}
+
+func TestCoverageSubmitWrongAnswerZeroScoreTextAndJSON(t *testing.T) {
+	recordJSON := `{"status":200,"data":{"record":{` +
+		`"id":"12345","status":6,"language":2,"enableO2":true,` +
+		`"score":0,"time":0,"memory":512,` +
+		`"detail":{"compileResult":{"success":true,"message":"","opt2":true},` +
+		`"judgeResult":{"finishedCaseCount":3,"status":6,"time":0,"memory":512,"score":0}}}}}`
+
+	_, exitCode, stdout, stderr := executeBundle(
+		t,
+		covExecutorTerminalRecordBundle(t, recordJSON, false),
+	)
+	if exitCode != ExitSuccess {
+		t.Fatalf("text exit = %d, stderr = %s", exitCode, stderr)
+	}
+	for _, expected := range []string{
+		"Verdict: Wrong Answer (status 6)",
+		"Terminal: yes",
+		"Compile: success",
+		"Score: 0",
+		"Time: 0 ms",
+		"Memory: 512 KB",
+		"Finished cases: 3",
+	} {
+		if !strings.Contains(stdout, expected) {
+			t.Fatalf("text stdout misses %q: %q", expected, stdout)
+		}
+	}
+
+	_, exitCode, stdout, stderr = executeBundle(
+		t,
+		covExecutorTerminalRecordBundle(t, recordJSON, true),
+	)
+	if exitCode != ExitSuccess {
+		t.Fatalf("json exit = %d, stderr = %s", exitCode, stderr)
+	}
+	var envelope struct {
+		OK   bool           `json:"ok"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
+		t.Fatalf("decode JSON envelope: %v (%q)", err, stdout)
+	}
+	if v, ok := envelope.Data["compile_success"]; !ok || v != true {
+		t.Fatalf("compile_success = %v (present=%t), want true: %s", v, ok, stdout)
+	}
+	if v, ok := envelope.Data["score"]; !ok || v != float64(0) {
+		t.Fatalf("score = %v (present=%t), want 0: %s", v, ok, stdout)
+	}
+	if v, ok := envelope.Data["time_ms"]; !ok || v != float64(0) {
+		t.Fatalf("time_ms = %v (present=%t), want 0: %s", v, ok, stdout)
+	}
+	if _, ok := envelope.Data["compile_message"]; ok {
+		t.Fatalf("empty compile_message should be omitted: %s", stdout)
 	}
 }

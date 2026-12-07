@@ -73,13 +73,19 @@ func renderSubmit(out io.Writer, value submitData) {
 	} else {
 		fmt.Fprintln(out, "Terminal: no")
 	}
+	compileMessage := strings.TrimSpace(value.CompileMessage)
 	if value.CompileSuccess {
 		fmt.Fprintln(out, "Compile: success")
+	} else if value.Status == 2 || compileMessage != "" {
+		fmt.Fprintln(out, "Compile: failed")
+		if compileMessage != "" {
+			fmt.Fprintf(out, "Compile message:\n%s\n", compileMessage)
+		}
 	}
-	if value.Score != 0 {
+	if value.Score != 0 || value.Terminal {
 		fmt.Fprintf(out, "Score: %d\n", value.Score)
 	}
-	if value.TimeMS != 0 {
+	if value.TimeMS != 0 || (value.Terminal && value.CompileSuccess) {
 		fmt.Fprintf(out, "Time: %d ms\n", value.TimeMS)
 	}
 	if value.MemoryKB != 0 {

@@ -419,6 +419,13 @@ Success example (`submit`):
 }
 ```
 
+Terminal verdicts (`terminal: true`) always include `compile_success`, `score`,
+`time_ms`, `memory_kb`, and `finished_case_count` even when `false` or `0` (such
+as `Wrong Answer` with score `0` or `Compile Error`), and include
+`compile_message` when upstream provides compiler diagnostics. Non-terminal
+(`judge_timeout`) and `--no-wait` results omit unset zero-valued verdict
+metrics.
+
 Timeout partial-success example (`judge_timeout`, exit code `5`):
 
 ```json
