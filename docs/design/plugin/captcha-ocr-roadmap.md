@@ -1,31 +1,28 @@
-# CAPTCHA OCR Refactoring Roadmap
+# CAPTCHA OCR Roadmap
 
-## Background
+## Current Architecture
 
-`lgc.captcha.multimodal` now separates CAPTCHA OCR orchestration (challenge
-validation, retry/backoff, and answer extraction) from remote wire protocols
-through an internal `ModelProvider` interface supporting `chat_completions`,
-`responses`, and `anthropics`.
+Both remote CAPTCHA plugins now decouple CAPTCHA OCR orchestration (challenge
+validation, deadline/retry backoff, and answer normalization) from vendor wire
+protocols:
 
-`lgc.captcha.deepseek_ocr` (`plugin/captcha/deepseekocr`) remains intentionally
-unchanged for now and still couples its OCR retry/normalization flow directly
-to the `/v1/tools/ocr` HTTP request/response shape.
+- `lgc.captcha.multimodal` (`plugin/captcha/multimodal`) uses `ModelProvider`
+  with `chat_completions`, `responses`, and `anthropics` implementations
+  selectable via `--captcha-multimodal-api`.
+- `lgc.captcha.ocr` (`plugin/captcha/ocr`) uses `OCRProvider` with the
+  `deepseek` backend (`/v1/tools/ocr`) selectable via `--captcha-ocr-api` and
+  configured via `--captcha-ocr-*` flags.
 
-## Planned Refactoring for DeepSeek OCR
+## Planned Extensions
 
-1. **Extract an OCR / Model Client Seam in `deepseekocr`**:
-   - Introduce a small internal interface (matching `ModelProvider` in
-     `multimodal`) that accepts a normalized image + purpose request and returns
-     `(rawText string, retryable bool, err error)`.
-   - Keep `Solver.Solve` focused on challenge validation, deadline/retry
-     orchestration, and `captcha.NormalizeAnswer`.
-2. **Support Multiple OCR Backends or API Versions**:
-   - Allow `lgc.captcha.deepseek_ocr` to swap or extend OCR endpoint adapters
-     (for example, future DeepSeek OCR API versions or compatible third-party
-     hosted OCR endpoints) via configuration and `--captcha-deepseek-ocr-*` CLI
-     flags without duplicating retry or normalization logic.
-3. **Evaluate Shared Internal CAPTCHA Transport Helpers**:
-   - If both `multimodal` and `deepseekocr` continue to share bounded response
-     reading, transient HTTP status classification, and exponential backoff,
-     extract those pure helpers into a shared internal package under
-     `plugin/internal/` once a second consumer is refactored.
+1. **Support Additional OCR Backends in `lgc.captcha.ocr`**:
+   - Add more `OCRProvider` implementations behind `--captcha-ocr-api` / `"api"`
+     (for example, PaddleOCR, Tesseract HTTP services, or other hosted OCR
+     APIs) without modifying `Solver.Solve`, retry/backoff, or answer
+     normalization.
+   - Allow backend-specific endpoint path resolution from `base_url` when
+     `endpoint` is omitted, matching the pattern in `multimodal`.
+2. **Optional Shared Transport Helpers**:
+   - Extract bounded response reading, transient HTTP status classification, and
+     exponential backoff into `plugin/internal/` if additional HTTP CAPTCHA
+     plugins are introduced.
