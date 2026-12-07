@@ -3,6 +3,7 @@ package configuration
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
 	"github.com/haomingbai/lgc/lib/port"
@@ -48,7 +49,6 @@ func applyGeneralOverrides(file *File, invocation arguments.Invocation) {
 
 func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 	commandOverrides := invocation.CaptchaCommandSet || invocation.CaptchaArgsSet
-	sharedAPIOverrides := invocation.CaptchaEndpointSet || invocation.CaptchaAPIKeySet
 	ocrOverrides := invocation.CaptchaOCRBaseURLSet ||
 		invocation.CaptchaOCRAPISet ||
 		invocation.CaptchaOCRPurposeSet ||
@@ -60,26 +60,36 @@ func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 		invocation.CaptchaMultimodalAPIKeySet ||
 		invocation.CaptchaThinkingSet ||
 		invocation.CaptchaMultimodalRetriesSet
-	if !commandOverrides && !sharedAPIOverrides && !ocrOverrides && !multimodalOverrides {
+	if !commandOverrides &&
+		!invocation.CaptchaEndpointSet &&
+		!invocation.CaptchaAPIKeySet &&
+		!ocrOverrides &&
+		!multimodalOverrides {
 		return nil
 	}
 
 	captchaProvider := file.Plugins.Captcha
-	isRoundRobin := file.CaptchaStrategy == CaptchaStrategyRoundRobin
+	isRoundRobin := strings.TrimSpace(file.CaptchaStrategy) == CaptchaStrategyRoundRobin
 	if commandOverrides && captchaProvider != CommandCaptchaProviderID {
 		return usageError(
 			"--captcha-command and --captcha-arg require CAPTCHA provider %q",
 			CommandCaptchaProviderID,
 		)
 	}
-	if sharedAPIOverrides &&
-		captchaProvider != DefaultCaptchaProviderID &&
-		captchaProvider != MultimodalCaptchaProviderID {
+	if invocation.CaptchaEndpointSet && (isRoundRobin || !isAPICaptchaProvider(captchaProvider)) {
 		return usageError(
-			"--captcha-endpoint and --captcha-api-key require CAPTCHA provider %q or %q",
+			"--captcha-endpoint requires single strategy with CAPTCHA provider %q or %q",
 			DefaultCaptchaProviderID,
 			MultimodalCaptchaProviderID,
 		)
+	}
+	var apiKeyTargets []string
+	if invocation.CaptchaAPIKeySet {
+		var err error
+		apiKeyTargets, err = resolveCaptchaAPIKeyTargets(file, isRoundRobin)
+		if err != nil {
+			return err
+		}
 	}
 	if ocrOverrides && !isRoundRobin && captchaProvider != DefaultCaptchaProviderID {
 		return usageError(
@@ -103,10 +113,18 @@ func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 			return err
 		}
 	}
-	if sharedAPIOverrides {
+	if invocation.CaptchaEndpointSet {
 		cfg := ensureProviderConfig(file.PluginConfig, captchaProvider)
-		if err := applySharedAPIOverrides(cfg, invocation); err != nil {
+		if err := setJSONField(cfg, "endpoint", invocation.CaptchaEndpoint); err != nil {
 			return err
+		}
+	}
+	if invocation.CaptchaAPIKeySet {
+		for _, providerID := range apiKeyTargets {
+			cfg := ensureProviderConfig(file.PluginConfig, providerID)
+			if err := setJSONField(cfg, "api_key", invocation.CaptchaAPIKey); err != nil {
+				return err
+			}
 		}
 	}
 	if ocrOverrides {
@@ -122,6 +140,48 @@ func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 		}
 	}
 	return nil
+}
+
+func isAPICaptchaProvider(id string) bool {
+	return id == DefaultCaptchaProviderID || id == MultimodalCaptchaProviderID
+}
+
+func resolveCaptchaAPIKeyTargets(file *File, isRoundRobin bool) ([]string, error) {
+	if !isRoundRobin {
+		if !isAPICaptchaProvider(file.Plugins.Captcha) {
+			return nil, usageError(
+				"--captcha-api-key requires CAPTCHA provider %q or %q",
+				DefaultCaptchaProviderID,
+				MultimodalCaptchaProviderID,
+			)
+		}
+		return []string{file.Plugins.Captcha}, nil
+	}
+
+	providers := file.CaptchaProviders
+	if len(providers) == 0 {
+		providers = []string{DefaultCaptchaProviderID, MultimodalCaptchaProviderID}
+	}
+	var targets []string
+	seen := make(map[string]struct{}, len(providers))
+	for _, providerID := range providers {
+		if !isAPICaptchaProvider(providerID) {
+			continue
+		}
+		if _, ok := seen[providerID]; ok {
+			continue
+		}
+		seen[providerID] = struct{}{}
+		targets = append(targets, providerID)
+	}
+	if len(targets) == 0 {
+		return nil, usageError(
+			"--captcha-api-key requires CAPTCHA provider %q or %q",
+			DefaultCaptchaProviderID,
+			MultimodalCaptchaProviderID,
+		)
+	}
+	return targets, nil
 }
 
 func ensureProviderConfig(configs map[string]port.ProviderConfig, id string) port.ProviderConfig {
@@ -144,23 +204,6 @@ func applyCommandCaptchaOverrides(
 	}
 	if invocation.CaptchaArgsSet {
 		if err := setJSONField(providerConfig, "args", invocation.CaptchaArgs); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func applySharedAPIOverrides(
-	providerConfig port.ProviderConfig,
-	invocation arguments.Invocation,
-) error {
-	if invocation.CaptchaEndpointSet {
-		if err := setJSONField(providerConfig, "endpoint", invocation.CaptchaEndpoint); err != nil {
-			return err
-		}
-	}
-	if invocation.CaptchaAPIKeySet {
-		if err := setJSONField(providerConfig, "api_key", invocation.CaptchaAPIKey); err != nil {
 			return err
 		}
 	}

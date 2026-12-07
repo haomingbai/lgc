@@ -136,8 +136,10 @@ accept plaintext API keys in `config.json` or via CLI flags:
   ```
 
 - **Command-line override:** Pass `--captcha-api-key <key>` (for the active API
-  provider), `--captcha-ocr-api-key <key>`, or `--captcha-multimodal-api-key <key>`.
-  CLI flags override any `api_key` value in `config.json`.
+  provider, or all active API providers under `round_robin`),
+  `--captcha-ocr-api-key <key>`, or `--captcha-multimodal-api-key <key>`.
+  CLI flags override any `api_key` value in `config.json`, and provider-specific
+  flags take precedence over `--captcha-api-key`.
 
 `lgc config show` always redacts `api_key` from its output. Login passwords
 remain separate and are still supplied via `LGC_PASSWORD`, `--password-env`,
@@ -272,6 +274,10 @@ attempt, set `captcha_strategy` to `round_robin`:
 
 When `--captcha-providers` / `captcha_providers` is omitted under
 `round_robin`, LGC defaults to `["lgc.captcha.ocr", "lgc.captcha.multimodal"]`.
+Passing `--captcha-api-key` under `round_robin` applies that key to every
+active API provider (`lgc.captcha.ocr` and/or `lgc.captcha.multimodal`), while
+`--captcha-ocr-api-key` and `--captcha-multimodal-api-key` still override it
+for their respective providers.
 
 ## Command reference
 

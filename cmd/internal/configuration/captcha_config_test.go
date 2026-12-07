@@ -366,3 +366,159 @@ func TestMultimodalAPIAndRetryOverrides(t *testing.T) {
 		t.Fatalf("max_transport_retries = %d, want 3", retries)
 	}
 }
+
+func TestRoundRobinSharedAPIKeyAppliesAcrossDefaultProviders(t *testing.T) {
+	isolateEnvironment(t)
+	cfg, err := readConfiguration(t, arguments.Invocation{
+		Command:            arguments.CommandLogin,
+		CaptchaStrategy:    CaptchaStrategyRoundRobin,
+		CaptchaStrategySet: true,
+		CaptchaAPIKey:      "sk-shared-key",
+		CaptchaAPIKeySet:   true,
+	})
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[DefaultCaptchaProviderID], "api_key"); got != "sk-shared-key" {
+		t.Fatalf("ocr api_key = %q, want sk-shared-key", got)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[MultimodalCaptchaProviderID], "api_key"); got != "sk-shared-key" {
+		t.Fatalf("multimodal api_key = %q, want sk-shared-key", got)
+	}
+}
+
+func TestRoundRobinSharedAPIKeyFromConfigFileWithSpecificOverride(t *testing.T) {
+	isolateEnvironment(t)
+	path := writeConfigurationFile(t, `{
+		"captcha_strategy": "round_robin"
+	}`)
+	cfg, err := readConfiguration(t, arguments.Invocation{
+		Command:                    arguments.CommandSubmit,
+		ConfigPath:                 path,
+		ConfigPathSet:              true,
+		CaptchaAPIKey:              "sk-shared-key",
+		CaptchaAPIKeySet:           true,
+		CaptchaMultimodalAPIKey:    "sk-mm-override",
+		CaptchaMultimodalAPIKeySet: true,
+	})
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[DefaultCaptchaProviderID], "api_key"); got != "sk-shared-key" {
+		t.Fatalf("ocr api_key = %q, want sk-shared-key", got)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[MultimodalCaptchaProviderID], "api_key"); got != "sk-mm-override" {
+		t.Fatalf("multimodal api_key = %q, want sk-mm-override", got)
+	}
+}
+
+func TestRoundRobinSharedAPIKeyIgnoresSingleCommandProvider(t *testing.T) {
+	isolateEnvironment(t)
+	path := writeConfigurationFile(t, `{
+		"plugins": {
+			"captcha": "lgc.captcha.command"
+		},
+		"plugin_config": {
+			"lgc.captcha.command": {
+				"executable": "/bin/true",
+				"args": ["{image}"]
+			}
+		}
+	}`)
+	cfg, err := readConfiguration(t, arguments.Invocation{
+		Command:            arguments.CommandLogin,
+		ConfigPath:         path,
+		ConfigPathSet:      true,
+		CaptchaStrategy:    CaptchaStrategyRoundRobin,
+		CaptchaStrategySet: true,
+		CaptchaAPIKey:      "sk-shared-key",
+		CaptchaAPIKeySet:   true,
+	})
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[DefaultCaptchaProviderID], "api_key"); got != "sk-shared-key" {
+		t.Fatalf("ocr api_key = %q, want sk-shared-key", got)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[MultimodalCaptchaProviderID], "api_key"); got != "sk-shared-key" {
+		t.Fatalf("multimodal api_key = %q, want sk-shared-key", got)
+	}
+	if _, hasKey := cfg.PluginConfig[CommandCaptchaProviderID]["api_key"]; hasKey {
+		t.Fatal("command provider unexpectedly received api_key")
+	}
+}
+
+func TestRoundRobinSharedAPIKeyMixedAndCommandOnlyProviders(t *testing.T) {
+	isolateEnvironment(t)
+	path := writeConfigurationFile(t, `{
+		"plugin_config": {
+			"lgc.captcha.command": {
+				"executable": "/bin/true",
+				"args": ["{image}"]
+			}
+		}
+	}`)
+
+	cfg, err := readConfiguration(t, arguments.Invocation{
+		Command:             arguments.CommandLogin,
+		ConfigPath:          path,
+		ConfigPathSet:       true,
+		CaptchaStrategy:     CaptchaStrategyRoundRobin,
+		CaptchaStrategySet:  true,
+		CaptchaProviders:    []string{DefaultCaptchaProviderID, CommandCaptchaProviderID, DefaultCaptchaProviderID},
+		CaptchaProvidersSet: true,
+		CaptchaAPIKey:       "sk-ocr-only",
+		CaptchaAPIKeySet:    true,
+	})
+	if err != nil {
+		t.Fatalf("Read returned error: %v", err)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[DefaultCaptchaProviderID], "api_key"); got != "sk-ocr-only" {
+		t.Fatalf("ocr api_key = %q, want sk-ocr-only", got)
+	}
+	if got := decodeStringValue(t, cfg.PluginConfig[MultimodalCaptchaProviderID], "api_key"); got != "" {
+		t.Fatalf("multimodal api_key = %q, want empty", got)
+	}
+
+	_, err = readConfiguration(t, arguments.Invocation{
+		Command:             arguments.CommandLogin,
+		ConfigPath:          path,
+		ConfigPathSet:       true,
+		CaptchaStrategy:     CaptchaStrategyRoundRobin,
+		CaptchaStrategySet:  true,
+		CaptchaProviders:    []string{CommandCaptchaProviderID},
+		CaptchaProvidersSet: true,
+		CaptchaAPIKey:       "sk-rejected",
+		CaptchaAPIKeySet:    true,
+	})
+	if !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("command-only round_robin api_key err = %v, want ErrUsage", err)
+	}
+}
+
+func TestSingleCommandProviderAndRoundRobinEndpointRejected(t *testing.T) {
+	isolateEnvironment(t)
+	if _, err := readConfiguration(t, arguments.Invocation{
+		Command:            arguments.CommandLogin,
+		CaptchaProvider:    CommandCaptchaProviderID,
+		CaptchaProviderSet: true,
+		CaptchaCommand:     "/bin/true",
+		CaptchaCommandSet:  true,
+		CaptchaArgs:        []string{"{image}"},
+		CaptchaArgsSet:     true,
+		CaptchaAPIKey:      "sk-rejected",
+		CaptchaAPIKeySet:   true,
+	}); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("single command api_key err = %v, want ErrUsage", err)
+	}
+
+	if _, err := readConfiguration(t, arguments.Invocation{
+		Command:            arguments.CommandLogin,
+		CaptchaStrategy:    CaptchaStrategyRoundRobin,
+		CaptchaStrategySet: true,
+		CaptchaEndpoint:    "https://example.test/v1/tools/ocr",
+		CaptchaEndpointSet: true,
+	}); !errors.Is(err, domain.ErrUsage) {
+		t.Fatalf("round_robin endpoint err = %v, want ErrUsage", err)
+	}
+}
