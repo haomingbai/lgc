@@ -187,6 +187,32 @@ func TestSolveSendsMultipartOCRRequest(t *testing.T) {
 	}
 }
 
+func TestSolveStripsSpacesBeforeCheckingMaxAnswerBytes(t *testing.T) {
+	text := "  a 1 b 2  "
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(ocrReply(text)))
+	}))
+	defer server.Close()
+
+	cfg := baseConfig(server.URL)
+	cfg["max_answer_bytes"] = 4
+	solver := newSolver(t, cfg)
+
+	answer, err := solver.Solve(context.Background(), challenge())
+	if err != nil {
+		t.Fatalf("Solve(%q) = %v", text, err)
+	}
+	if answer != "a1b2" {
+		t.Fatalf("answer = %q, want a1b2", answer)
+	}
+
+	text = "  a 1 b 2 c  "
+	if _, err := solver.Solve(context.Background(), challenge()); !errors.Is(err, domain.ErrCaptchaRequired) {
+		t.Fatalf("oversized Solve(%q) = %v, want ErrCaptchaRequired", text, err)
+	}
+}
+
 func TestSolveWithBaseURLAndTruncatedFinishReason(t *testing.T) {
 	var gotPath string
 	finishReason := "stop"

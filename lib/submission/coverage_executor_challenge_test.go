@@ -199,11 +199,11 @@ func TestCoverageExecutorChallengeDetectedMediaType(t *testing.T) {
 
 func TestCoverageExecutorRejectsUnnormalizableSolverAnswers(t *testing.T) {
 	cases := map[string]string{
-		"empty":       "",
-		"inner space": "a b",
-		"control":     "a\x00b",
-		"multiline":   "a\nb",
-		"oversized":   strings.Repeat("a", 300),
+		"empty":     "",
+		"inner tab": "a\tb",
+		"control":   "a\x00b",
+		"multiline": "a\nb",
+		"oversized": strings.Repeat("a", 300),
 	}
 	for name, answer := range cases {
 		t.Run(name, func(t *testing.T) {

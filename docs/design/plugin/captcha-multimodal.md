@@ -133,7 +133,7 @@ The provider rejects:
 - multiple choices, or prose with no explicit `answer` object;
 - a bare answer wrapped only in a code fence, without the required object;
 - multiple non-empty lines when no answer object is present;
-- control characters, internal whitespace, or an oversized result.
+- control characters or an oversized result (after stripping spaces).
 
 An explicit `{"answer":"..."}` object may be surrounded by harmless decoration
 such as a code fence or trailing prose; only the structured field is used. The

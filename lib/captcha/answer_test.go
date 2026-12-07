@@ -9,18 +9,24 @@ import (
 )
 
 func TestNormalizeAnswer(t *testing.T) {
-	answer, err := NormalizeAnswer("  a1B2\n", 32)
-	if err != nil {
-		t.Fatalf("NormalizeAnswer returned error: %v", err)
+	cases := []struct {
+		raw   string
+		limit int
+		want  string
+	}{
+		{raw: "  a1B2\n", limit: 32, want: "a1B2"},
+		{raw: "  a 1 B 2 \n", limit: 4, want: "a1B2"},
+		{raw: "abcd", limit: 32, want: "abcd"},
+		{raw: "7mU1", limit: 32, want: "7mU1"},
+		{raw: "汉字", limit: 32, want: "汉字"},
 	}
-	if answer != "a1B2" {
-		t.Fatalf("answer = %q", answer)
-	}
-
-	valid := []string{"abcd", "7mU1", "汉字"}
-	for _, value := range valid {
-		if _, err := NormalizeAnswer(value, 32); err != nil {
-			t.Fatalf("NormalizeAnswer(%q) returned error: %v", value, err)
+	for _, testCase := range cases {
+		answer, err := NormalizeAnswer(testCase.raw, testCase.limit)
+		if err != nil {
+			t.Fatalf("NormalizeAnswer(%q, %d) returned error: %v", testCase.raw, testCase.limit, err)
+		}
+		if answer != testCase.want {
+			t.Fatalf("NormalizeAnswer(%q, %d) = %q, want %q", testCase.raw, testCase.limit, answer, testCase.want)
 		}
 	}
 }

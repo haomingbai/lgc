@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/haomingbai/lgc/lib/captcha"
 )
@@ -55,6 +56,9 @@ func extractAnswer(raw string, maxAnswerBytes int) (string, error) {
 	}
 	if lines != 1 {
 		return "", errors.New("model response contains multiple lines")
+	}
+	if strings.IndexFunc(content, unicode.IsSpace) >= 0 {
+		return "", errors.New("model response does not contain a usable answer object")
 	}
 	return captcha.NormalizeAnswer(content, maxAnswerBytes)
 }

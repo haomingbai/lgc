@@ -30,25 +30,27 @@ func TestCoverageNormalizeAnswerRejectsInvalidUTF8(t *testing.T) {
 	}
 }
 
-func TestCoverageNormalizeAnswerRejectsInnerUnicodeSpace(t *testing.T) {
+func TestCoverageNormalizeAnswerStripsUnicodeSpace(t *testing.T) {
 	cases := map[string]string{
 		"plain space":       "a b",
-		"non-breaking":      "a b",
-		"em space":          "a b",
-		"ideographic space": "a　b",
-		"line separator":    "a b",
+		"non-breaking":      "a\u00a0b",
+		"em space":          "a\u2003b",
+		"ideographic space": "a\u3000b",
+		"line separator":    "a\u2028b",
+		"padded spaces":     "  a b c d  ",
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
 			answer, err := NormalizeAnswer(value, DefaultMaxAnswerBytes)
-			if err == nil {
-				t.Fatalf("answer %q was accepted as %q", value, answer)
+			if err != nil {
+				t.Fatalf("NormalizeAnswer(%q) returned error: %v", value, err)
 			}
-			if !errors.Is(err, domain.ErrCaptchaRequired) {
-				t.Fatalf("error = %v, want ErrCaptchaRequired", err)
+			want := "ab"
+			if name == "padded spaces" {
+				want = "abcd"
 			}
-			if !errors.Is(err, errInnerSpace) {
-				t.Fatalf("error = %v, want errInnerSpace", err)
+			if answer != want {
+				t.Fatalf("answer = %q, want %q", answer, want)
 			}
 		})
 	}
@@ -130,18 +132,20 @@ func TestCoverageNormalizeAnswerBoundaries(t *testing.T) {
 	cases := map[string]struct {
 		value   string
 		limit   int
+		want    string
 		wantErr bool
 	}{
-		"exact limit":            {value: "12345678", limit: 8},
-		"one over limit":         {value: "123456789", limit: 8, wantErr: true},
-		"default bound exact":    {value: strings.Repeat("a", DefaultMaxAnswerBytes), limit: 0},
-		"default bound exceeded": {value: strings.Repeat("a", DefaultMaxAnswerBytes+1), limit: 0, wantErr: true},
-		"negative limit exact":   {value: strings.Repeat("a", DefaultMaxAnswerBytes), limit: -7},
-		"negative limit exceed":  {value: strings.Repeat("a", DefaultMaxAnswerBytes+1), limit: -7, wantErr: true},
-		"multibyte exact":        {value: "汉字", limit: 6},
-		"multibyte over":         {value: "汉字", limit: 5, wantErr: true},
-		"whitespace counts":      {value: "  abcde  ", limit: 8, wantErr: true},
-		"whitespace under":       {value: "  abcd  ", limit: 8},
+		"exact limit":                {value: "12345678", limit: 8, want: "12345678"},
+		"one over limit":             {value: "123456789", limit: 8, wantErr: true},
+		"default bound exact":        {value: strings.Repeat("a", DefaultMaxAnswerBytes), limit: 0, want: strings.Repeat("a", DefaultMaxAnswerBytes)},
+		"default bound exceeded":     {value: strings.Repeat("a", DefaultMaxAnswerBytes+1), limit: 0, wantErr: true},
+		"negative limit exact":       {value: strings.Repeat("a", DefaultMaxAnswerBytes), limit: -7, want: strings.Repeat("a", DefaultMaxAnswerBytes)},
+		"negative limit exceed":      {value: strings.Repeat("a", DefaultMaxAnswerBytes+1), limit: -7, wantErr: true},
+		"multibyte exact":            {value: "汉字", limit: 6, want: "汉字"},
+		"multibyte over":             {value: "汉字", limit: 5, wantErr: true},
+		"spaces stripped before len": {value: "  a b c d e  ", limit: 5, want: "abcde"},
+		"stripped still exceeds len": {value: "  a b c d e f  ", limit: 5, wantErr: true},
+		"surrounding spaces under":   {value: "  abcd  ", limit: 8, want: "abcd"},
 	}
 	for name, testCase := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -158,8 +162,8 @@ func TestCoverageNormalizeAnswerBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NormalizeAnswer(%q, %d): %v", testCase.value, testCase.limit, err)
 			}
-			if answer != strings.TrimSpace(testCase.value) {
-				t.Fatalf("answer = %q", answer)
+			if answer != testCase.want {
+				t.Fatalf("answer = %q, want %q", answer, testCase.want)
 			}
 		})
 	}

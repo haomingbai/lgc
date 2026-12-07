@@ -72,10 +72,11 @@ All three providers return the same value shape, and the core applies the same
 validation through `captcha.NormalizeAnswer`:
 
 - output must be valid UTF-8;
-- surrounding whitespace and line terminators are removed;
-- internal characters are not lowercased, reordered, or guessed;
-- empty output, multiple lines, internal whitespace, control characters, or
-  output above the configured bound are failures;
+- surrounding whitespace, line terminators, and internal space separators are
+  removed before checking the byte bound;
+- remaining characters are not lowercased, reordered, or guessed;
+- empty output, multiple lines, control characters, or output above the
+  configured bound are failures;
 - the shared default bound is 256 bytes; a provider may apply a smaller
   explicit bound, and the command provider also bounds captured stdout;
 - no answer is cached or reused after the call.
@@ -216,9 +217,8 @@ The package tests cover the implemented subset of these expectations; every
 provider change must preserve the full contract.
 
 - All providers satisfy the same challenge and answer contract.
-- Empty, multiline, internal-whitespace, control-character, and oversized
-  answers fail.
-- Surrounding whitespace is handled consistently.
+- Empty, multiline, control-character, and oversized answers fail.
+- Surrounding and internal space separators are stripped before length checks.
 - Cancellation returns promptly and removes provider resources.
 - Concurrent calls do not share challenge files or mutable image buffers.
 - Provider errors never include secrets or raw responses.

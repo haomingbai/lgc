@@ -16,36 +16,39 @@ const DefaultMaxAnswerBytes = 256
 // NormalizeAnswer validates one solver answer and returns the canonical value
 // that may be sent upstream.
 //
-// Answers are single-use and must be transcribed exactly. Surrounding
-// whitespace and line terminators are removed; internal characters are never
-// changed. Empty, multiline, control-bearing, oversized, or whitespace-bearing
-// answers are rejected.
+// Answers are single-use and must be transcribed without changing non-space
+// characters. Surrounding whitespace, line terminators, and internal space
+// separators are removed before checking the byte bound. Empty, multiline,
+// invalid UTF-8, control-bearing, or oversized answers are rejected.
 func NormalizeAnswer(raw string, maxBytes int) (string, error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxAnswerBytes
 	}
-	if len(raw) > maxBytes {
-		return "", domain.Wrap(domain.ErrCaptchaRequired, "captcha answer", errTooLong)
-	}
-
-	answer := strings.TrimSpace(raw)
-	if answer == "" {
-		return "", domain.Wrap(domain.ErrCaptchaRequired, "captcha answer", errEmpty)
-	}
-	if !utf8.ValidString(answer) {
+	if !utf8.ValidString(raw) {
 		return "", domain.Wrap(domain.ErrCaptchaRequired, "captcha answer", errInvalidUTF8)
 	}
-	if strings.ContainsAny(answer, "\r\n") {
+
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", domain.Wrap(domain.ErrCaptchaRequired, "captcha answer", errEmpty)
+	}
+	if strings.ContainsAny(trimmed, "\r\n") {
 		return "", domain.Wrap(domain.ErrCaptchaRequired, "captcha answer", errMultiline)
 	}
-	for _, r := range answer {
+
+	var builder strings.Builder
+	builder.Grow(len(trimmed))
+	for _, r := range trimmed {
 		if unicode.IsControl(r) {
 			return "", domain.Wrap(domain.ErrCaptchaRequired, "captcha answer", errControl)
 		}
 		if unicode.IsSpace(r) {
-			return "", domain.Wrap(domain.ErrCaptchaRequired, "captcha answer", errInnerSpace)
+			continue
 		}
+		builder.WriteRune(r)
 	}
+
+	answer := builder.String()
 	if len(answer) > maxBytes {
 		return "", domain.Wrap(domain.ErrCaptchaRequired, "captcha answer", errTooLong)
 	}

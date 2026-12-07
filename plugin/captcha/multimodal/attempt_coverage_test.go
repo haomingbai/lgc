@@ -107,13 +107,14 @@ func TestCoverageWaitBackoffHonorsContext(t *testing.T) {
 func TestCoverageExtractAnswerForms(t *testing.T) {
 	accepted := map[string]string{
 		"object":        `{"answer":"a1b2"}`,
+		"spaced object": `{"answer":"  a 1 b 2  "}`,
 		"code fence":    "```json\n{\"answer\":\"a1b2\"}\n```",
 		"trailing text": `{"answer":"a1b2"} extra`,
 		"plain line":    "  a1b2  ",
 	}
 	for name, content := range accepted {
 		t.Run(name, func(t *testing.T) {
-			answer, err := extractAnswer(content, 64)
+			answer, err := extractAnswer(content, 4)
 			if err != nil {
 				t.Fatalf("extractAnswer(%q): %v", content, err)
 			}

@@ -166,7 +166,7 @@ func TestCoverageLoginResponseValidation(t *testing.T) {
 func TestCoverageLoginSolverAndAnswerFailures(t *testing.T) {
 	for name, solver := range map[string]*fakeSolver{
 		"solver error": {err: errors.New("recognition failed")},
-		"bad answer":   {answer: "a b"},
+		"bad answer":   {answer: "a\tb"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var posts int32

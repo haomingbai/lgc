@@ -107,8 +107,9 @@ Execution rules:
 ## Answer handling
 
 The provider passes standard output to `captcha.NormalizeAnswer` with the
-configured stdout bound. Surrounding whitespace is trimmed; an empty,
-multiline, internal-whitespace, control-bearing, or oversized answer fails.
+configured stdout bound. Surrounding whitespace and internal spaces are
+stripped before checking length; an empty, multiline, control-bearing, or
+oversized answer fails.
 If the output buffer overflowed, the call fails even if the captured prefix
 would otherwise look valid. The provider never returns partial stdout as a
 successful answer.
