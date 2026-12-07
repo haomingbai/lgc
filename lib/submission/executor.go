@@ -22,6 +22,10 @@ type Session interface {
 	BaseURL() string
 }
 
+type csrfClearer interface {
+	ClearCSRF()
+}
+
 // SubmissionExecutor performs the initial POST and verified CAPTCHA retry.
 type SubmissionExecutor struct {
 	encoder SubmissionEncoder
@@ -49,7 +53,9 @@ func NewSubmissionExecutor(
 
 // Execute submits one already-built submission and returns its RID.
 //
-// The only automatic replay is the verified CAPTCHA branch: the same final
+// An initial HTTP 403 without InvalidCaptchaException triggers at most one
+// CSRF refresh and replay when the session supports ClearCSRF; the only other
+// automatic replay is the verified CAPTCHA branch, where the same final
 // Submission is re-encoded with one fresh answer. Transport failures are never
 // retried because a lost success response may already have created a RID.
 func (e *SubmissionExecutor) Execute(
@@ -65,8 +71,8 @@ func (e *SubmissionExecutor) Execute(
 	if maxRetries < 0 {
 		maxRetries = 0
 	}
-	receipt, needCaptcha, err := e.submitAndClassify(
-		ctx, sess, submitPath, headers, submission, nil,
+	receipt, needCaptcha, csrf, headers, err := e.submitInitial(
+		ctx, sess, submitPath, csrf, headers, submission,
 	)
 	if err != nil || !needCaptcha {
 		return receipt, err
@@ -96,6 +102,40 @@ func (e *SubmissionExecutor) Execute(
 	)
 }
 
+func (e *SubmissionExecutor) submitInitial(
+	ctx context.Context,
+	sess Session,
+	submitPath string,
+	csrf string,
+	headers http.Header,
+	submission Submission,
+) (SubmissionReceipt, bool, string, http.Header, error) {
+	csrfRefreshed := false
+	for {
+		receipt, needCaptcha, statusCode, err := e.submitAndClassifyWithStatus(
+			ctx, sess, submitPath, headers, submission, nil,
+		)
+		if err == nil || needCaptcha {
+			return receipt, needCaptcha, csrf, headers, err
+		}
+		if statusCode != http.StatusForbidden || csrfRefreshed {
+			return SubmissionReceipt{}, false, csrf, headers, err
+		}
+		clearer, ok := sess.(csrfClearer)
+		if !ok {
+			return SubmissionReceipt{}, false, csrf, headers, err
+		}
+		clearer.ClearCSRF()
+		refreshedCSRF, err := sess.EnsureCSRF(ctx)
+		if err != nil {
+			return SubmissionReceipt{}, false, csrf, headers, wrapPreparationError(err)
+		}
+		csrf = refreshedCSRF
+		headers = submissionRequestHeaders(sess.BaseURL(), csrf)
+		csrfRefreshed = true
+	}
+}
+
 func (e *SubmissionExecutor) submitAndClassify(
 	ctx context.Context,
 	sess Session,
@@ -104,11 +144,26 @@ func (e *SubmissionExecutor) submitAndClassify(
 	submission Submission,
 	answer *string,
 ) (SubmissionReceipt, bool, error) {
+	receipt, needCaptcha, _, err := e.submitAndClassifyWithStatus(
+		ctx, sess, submitPath, headers, submission, answer,
+	)
+	return receipt, needCaptcha, err
+}
+
+func (e *SubmissionExecutor) submitAndClassifyWithStatus(
+	ctx context.Context,
+	sess Session,
+	submitPath string,
+	headers http.Header,
+	submission Submission,
+	answer *string,
+) (SubmissionReceipt, bool, int, error) {
 	response, err := e.submitOnce(ctx, sess, submitPath, headers, submission, answer)
 	if err != nil {
-		return SubmissionReceipt{}, false, err
+		return SubmissionReceipt{}, false, 0, err
 	}
-	return classifySubmitResponse(response)
+	receipt, needCaptcha, err := classifySubmitResponse(response)
+	return receipt, needCaptcha, response.StatusCode, err
 }
 
 func (e *SubmissionExecutor) prepareExecute(

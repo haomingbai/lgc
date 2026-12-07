@@ -7,11 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
+	"github.com/haomingbai/lgc/lib/session"
 )
 
 type failingSolver struct {
@@ -177,7 +180,7 @@ func TestExecutorForbiddenWithoutCaptchaSignalNotRetried(t *testing.T) {
 	solver := &fakeSolver{}
 	_, err := testExecutor(solver, 2).Execute(
 		context.Background(),
-		newAuthenticatedTestSession(t, fake.server.URL),
+		sessionWithoutClearCSRF{inner: newAuthenticatedTestSession(t, fake.server.URL)},
 		testSubmission(),
 	)
 	if err == nil || !errors.Is(err, domain.ErrSubmissionRejected) {
@@ -281,5 +284,334 @@ func TestExecutorSolverFailureIsCaptchaError(t *testing.T) {
 	}
 	if solver.calls != 2 || len(fake.postBodies(t)) != 1 {
 		t.Fatalf("solver calls = %d, POSTs = %d", solver.calls, len(fake.postBodies(t)))
+	}
+}
+
+type sessionWithoutClearCSRF struct {
+	inner *session.LuoguSession
+}
+
+func (s sessionWithoutClearCSRF) Do(
+	ctx context.Context,
+	req port.AuthorizedRequest,
+) (port.AuthorizedResponse, error) {
+	return s.inner.Do(ctx, req)
+}
+
+func (s sessionWithoutClearCSRF) Authenticated() bool {
+	return s.inner.Authenticated()
+}
+
+func (s sessionWithoutClearCSRF) EnsureCSRF(ctx context.Context) (string, error) {
+	return s.inner.EnsureCSRF(ctx)
+}
+
+func (s sessionWithoutClearCSRF) BaseURL() string {
+	return s.inner.BaseURL()
+}
+
+type csrfExecutorServer struct {
+	server    *httptest.Server
+	mu        sync.Mutex
+	csrfGets  int
+	postCSRFs []string
+	posts     []map[string]any
+	chalCSRFs []string
+}
+
+func newCSRFExecutorServer(
+	t *testing.T,
+	csrfHandler func(writer http.ResponseWriter, attempt int),
+	submitHandler func(writer http.ResponseWriter, attempt int, csrf string, payload map[string]any),
+	challengeHandler func(writer http.ResponseWriter, csrf string),
+) *csrfExecutorServer {
+	t.Helper()
+	fake := &csrfExecutorServer{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/" || request.Method != http.MethodGet {
+			http.NotFound(writer, request)
+			return
+		}
+		fake.mu.Lock()
+		fake.csrfGets++
+		attempt := fake.csrfGets
+		fake.mu.Unlock()
+		csrfHandler(writer, attempt)
+	})
+	mux.HandleFunc("/fe/api/problem/submit/", func(writer http.ResponseWriter, request *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(request.Body).Decode(&payload)
+		csrf := request.Header.Get("X-CSRF-Token")
+		fake.mu.Lock()
+		fake.posts = append(fake.posts, payload)
+		fake.postCSRFs = append(fake.postCSRFs, csrf)
+		attempt := len(fake.posts)
+		fake.mu.Unlock()
+		submitHandler(writer, attempt, csrf, payload)
+	})
+	mux.HandleFunc("/api/verify/captcha", func(writer http.ResponseWriter, request *http.Request) {
+		csrf := request.Header.Get("X-CSRF-Token")
+		fake.mu.Lock()
+		fake.chalCSRFs = append(fake.chalCSRFs, csrf)
+		fake.mu.Unlock()
+		challengeHandler(writer, csrf)
+	})
+	fake.server = httptest.NewServer(mux)
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
+func writeCSRFRootPage(writer http.ResponseWriter, token string) {
+	writer.Header().Set("Content-Type", "text/html")
+	_, _ = io.WriteString(writer, `<html><head><meta name="csrf-token" content="`+token+`"></head></html>`)
+}
+
+func TestExecutorRefreshesStaleCSRFOnForbiddenThenSucceeds(t *testing.T) {
+	fake := newCSRFExecutorServer(
+		t,
+		func(writer http.ResponseWriter, _ int) {
+			writeCSRFRootPage(writer, "fresh-token")
+		},
+		func(writer http.ResponseWriter, attempt int, _ string, _ map[string]any) {
+			if attempt == 1 {
+				writer.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(writer, `{"errorType":"OtherException"}`)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(writer, `{"rid":654321}`)
+		},
+		func(http.ResponseWriter, string) {
+			t.Error("challenge GET happened during CSRF refresh recovery")
+		},
+	)
+	solver := &fakeSolver{}
+	sess := newAuthenticatedTestSession(t, fake.server.URL)
+	receipt, err := testExecutor(solver, 1).Execute(
+		context.Background(),
+		sess,
+		testSubmission(),
+	)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if receipt.RID != "654321" {
+		t.Fatalf("RID = %q, want 654321", receipt.RID)
+	}
+	if fake.csrfGets != 1 {
+		t.Fatalf("CSRF refresh GET count = %d, want 1", fake.csrfGets)
+	}
+	if !slices.Equal(fake.postCSRFs, []string{"test-token", "fresh-token"}) {
+		t.Fatalf("post X-CSRF-Token headers = %v, want [test-token fresh-token]", fake.postCSRFs)
+	}
+	if len(fake.chalCSRFs) != 0 || len(solver.challenges) != 0 {
+		t.Fatalf("challenge fetches = %d, solver calls = %d", len(fake.chalCSRFs), len(solver.challenges))
+	}
+	token, err := sess.EnsureCSRF(context.Background())
+	if err != nil || token != "fresh-token" {
+		t.Fatalf("cached CSRF after refresh = %q (err=%v), want fresh-token", token, err)
+	}
+}
+
+func TestExecutorRefreshesStaleCSRFOnForbiddenThenSolvesCaptcha(t *testing.T) {
+	fake := newCSRFExecutorServer(
+		t,
+		func(writer http.ResponseWriter, _ int) {
+			writeCSRFRootPage(writer, "fresh-token")
+		},
+		func(writer http.ResponseWriter, attempt int, _ string, _ map[string]any) {
+			switch attempt {
+			case 1:
+				writer.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(writer, `{"errorType":"OtherException"}`)
+			case 2:
+				submissionCovInvalidCaptchaHandler(writer, nil)
+			default:
+				writer.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(writer, `{"rid":777888}`)
+			}
+		},
+		func(writer http.ResponseWriter, _ string) {
+			captureChallenge(writer)
+		},
+	)
+	solver := &fakeSolver{}
+	receipt, err := testExecutor(solver, 1).Execute(
+		context.Background(),
+		newAuthenticatedTestSession(t, fake.server.URL),
+		testSubmission(),
+	)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if receipt.RID != "777888" {
+		t.Fatalf("RID = %q, want 777888", receipt.RID)
+	}
+	if fake.csrfGets != 1 {
+		t.Fatalf("CSRF refresh GET count = %d, want 1", fake.csrfGets)
+	}
+	if !slices.Equal(fake.postCSRFs, []string{"test-token", "fresh-token", "fresh-token"}) {
+		t.Fatalf("post X-CSRF-Token headers = %v", fake.postCSRFs)
+	}
+	if !slices.Equal(fake.chalCSRFs, []string{"fresh-token"}) {
+		t.Fatalf("challenge X-CSRF-Token headers = %v, want [fresh-token]", fake.chalCSRFs)
+	}
+	if len(solver.challenges) != 1 {
+		t.Fatalf("solver calls = %d, want 1", len(solver.challenges))
+	}
+	assertSubmissionPayload(t, fake.posts[0], false)
+	assertSubmissionPayload(t, fake.posts[1], false)
+	assertSubmissionPayload(t, fake.posts[2], true)
+}
+
+func TestExecutorRefreshesStaleCSRFOnceWhenForbiddenPersists(t *testing.T) {
+	fake := newCSRFExecutorServer(
+		t,
+		func(writer http.ResponseWriter, _ int) {
+			writeCSRFRootPage(writer, "fresh-token")
+		},
+		func(writer http.ResponseWriter, _ int, _ string, _ map[string]any) {
+			writer.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(writer, `{"errorType":"OtherException"}`)
+		},
+		func(http.ResponseWriter, string) {
+			t.Error("challenge GET happened without InvalidCaptchaException")
+		},
+	)
+	solver := &fakeSolver{}
+	_, err := testExecutor(solver, 2).Execute(
+		context.Background(),
+		newAuthenticatedTestSession(t, fake.server.URL),
+		testSubmission(),
+	)
+	if !errors.Is(err, domain.ErrSubmissionRejected) {
+		t.Fatalf("error = %v, want ErrSubmissionRejected", err)
+	}
+	if fake.csrfGets != 1 {
+		t.Fatalf("CSRF refresh GET count = %d, want 1", fake.csrfGets)
+	}
+	if !slices.Equal(fake.postCSRFs, []string{"test-token", "fresh-token"}) {
+		t.Fatalf("post X-CSRF-Token headers = %v, want [test-token fresh-token]", fake.postCSRFs)
+	}
+	if len(fake.chalCSRFs) != 0 || len(solver.challenges) != 0 {
+		t.Fatalf("challenge fetches = %d, solver calls = %d", len(fake.chalCSRFs), len(solver.challenges))
+	}
+}
+
+func TestExecutorCSRFRefreshErrorWrappedAsPreparationError(t *testing.T) {
+	cases := map[string]struct {
+		status              int
+		wantErr             error
+		wantUnauthenticated bool
+	}{
+		"unauthorized root": {
+			status:              http.StatusUnauthorized,
+			wantErr:             domain.ErrUnauthenticated,
+			wantUnauthenticated: true,
+		},
+		"server error root": {
+			status:  http.StatusInternalServerError,
+			wantErr: domain.ErrMalformedUpstream,
+		},
+	}
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := newCSRFExecutorServer(
+				t,
+				func(writer http.ResponseWriter, _ int) {
+					writer.WriteHeader(testCase.status)
+				},
+				func(writer http.ResponseWriter, _ int, _ string, _ map[string]any) {
+					writer.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(writer, `{"errorType":"OtherException"}`)
+				},
+				func(http.ResponseWriter, string) {
+					t.Error("unexpected challenge GET")
+				},
+			)
+			_, err := testExecutor(&fakeSolver{}, 1).Execute(
+				context.Background(),
+				newAuthenticatedTestSession(t, fake.server.URL),
+				testSubmission(),
+			)
+			if !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("error = %v, want %v", err, testCase.wantErr)
+			}
+			if !testCase.wantUnauthenticated && errors.Is(err, domain.ErrUnauthenticated) {
+				t.Fatalf("error = %v, must not be ErrUnauthenticated", err)
+			}
+			if !strings.HasPrefix(err.Error(), "prepare submission: ") {
+				t.Fatalf("error = %q, want prepare submission prefix", err.Error())
+			}
+			if fake.csrfGets != 1 || len(fake.postCSRFs) != 1 {
+				t.Fatalf("csrfGets = %d, POSTs = %d", fake.csrfGets, len(fake.postCSRFs))
+			}
+		})
+	}
+}
+
+func TestExecutorForbiddenWithoutCaptchaAfterSolvedCaptchaNotReplayed(t *testing.T) {
+	fake := newCSRFExecutorServer(
+		t,
+		func(http.ResponseWriter, int) {
+			t.Error("unexpected CSRF refresh after CAPTCHA-bearing POST")
+		},
+		func(writer http.ResponseWriter, attempt int, _ string, _ map[string]any) {
+			if attempt == 1 {
+				submissionCovInvalidCaptchaHandler(writer, nil)
+				return
+			}
+			writer.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(writer, `{"errorType":"OtherException"}`)
+		},
+		func(writer http.ResponseWriter, _ string) {
+			captureChallenge(writer)
+		},
+	)
+	solver := &fakeSolver{}
+	_, err := testExecutor(solver, 2).Execute(
+		context.Background(),
+		newAuthenticatedTestSession(t, fake.server.URL),
+		testSubmission(),
+	)
+	if !errors.Is(err, domain.ErrSubmissionRejected) {
+		t.Fatalf("error = %v, want ErrSubmissionRejected", err)
+	}
+	if fake.csrfGets != 0 {
+		t.Fatalf("CSRF refresh GET count = %d, want 0", fake.csrfGets)
+	}
+	if len(fake.postCSRFs) != 2 {
+		t.Fatalf("POST count = %d, want 2", len(fake.postCSRFs))
+	}
+	if len(fake.chalCSRFs) != 1 || len(solver.challenges) != 1 {
+		t.Fatalf("challenge fetches = %d, solver calls = %d", len(fake.chalCSRFs), len(solver.challenges))
+	}
+}
+
+func TestExecutorServerErrorOnInitialPostNotReplayedWithCSRFRefresh(t *testing.T) {
+	fake := newCSRFExecutorServer(
+		t,
+		func(http.ResponseWriter, int) {
+			t.Error("unexpected CSRF refresh on 5xx")
+		},
+		func(writer http.ResponseWriter, _ int, _ string, _ map[string]any) {
+			writer.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(writer, `{"errorType":"ServerException"}`)
+		},
+		func(http.ResponseWriter, string) {
+			t.Error("unexpected challenge GET on 5xx")
+		},
+	)
+	_, err := testExecutor(&fakeSolver{}, 1).Execute(
+		context.Background(),
+		newAuthenticatedTestSession(t, fake.server.URL),
+		testSubmission(),
+	)
+	if !errors.Is(err, domain.ErrSubmissionRejected) {
+		t.Fatalf("error = %v, want ErrSubmissionRejected", err)
+	}
+	if fake.csrfGets != 0 || len(fake.postCSRFs) != 1 {
+		t.Fatalf("csrfGets = %d, POSTs = %d", fake.csrfGets, len(fake.postCSRFs))
 	}
 }

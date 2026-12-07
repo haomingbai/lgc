@@ -197,22 +197,32 @@ Execution:
 4. encodes the submission without a CAPTCHA;
 5. sends the first POST;
 6. returns a RID on HTTP 200 with a usable `rid`;
-7. enters the CAPTCHA branch only when HTTP 403 and the verified
+7. if the initial POST (`answer == nil`) returns HTTP 403 without
+   `InvalidCaptchaException`, CSRF has not yet been refreshed in this `Execute`
+   call, and the session supports `ClearCSRF()`, clears the cached CSRF token,
+   re-acquires it via `EnsureCSRF`, rebuilds the submission headers, and replays
+   the initial POST once (returning a preparation error if refreshing CSRF
+   fails; returning `ErrSubmissionRejected` if a non-CAPTCHA 403 persists; or
+   entering the CAPTCHA branch with the refreshed token if the replay returns
+   `InvalidCaptchaException`);
+8. enters the CAPTCHA branch only when HTTP 403 and the verified
    `InvalidCaptchaException` signal are both present;
-8. checks that a solver is configured (`ErrCaptchaRequired` if missing) and
+9. checks that a solver is configured (`ErrCaptchaRequired` if missing) and
    that `MaxCaptchaRetries > 0` (zero or negative disables retries and returns
    `ErrSubmissionRejected`);
-9. fetches a fresh challenge from the runtime submission-captcha route;
-10. asks the selected `CaptchaSolver` for one answer and normalizes it; if
+10. fetches a fresh challenge from the runtime submission-captcha route using the
+    active (possibly refreshed) CSRF token;
+11. asks the selected `CaptchaSolver` for one answer and normalizes it; if
     fetching, solving, or normalizing fails while attempts remain and
     `ctx.Err() == nil`, retries with a fresh challenge (each attempt counts
     toward `MaxCaptchaRetries`); otherwise returns that error
     (`ErrCaptchaRequired` for solver or normalization errors);
-11. re-encodes the same `Submission` with that answer;
-12. sends a bounded retry POST (up to `MaxCaptchaRetries` total challenge
+12. re-encodes the same `Submission` with that answer;
+13. sends a bounded retry POST (up to `MaxCaptchaRetries` total challenge
     attempts; if `InvalidCaptchaException` persists after the budget is
-    exhausted, returns `ErrSubmissionRejected`);
-13. validates and returns the resulting RID.
+    exhausted, returns `ErrSubmissionRejected`; non-CAPTCHA 403 responses on
+    CAPTCHA-bearing POSTs are never replayed);
+14. validates and returns the resulting RID.
 
 ```mermaid
 sequenceDiagram
@@ -227,6 +237,14 @@ sequenceDiagram
     E->>S: POST submission
     S->>U: request
     U-->>S: response
+    opt HTTP 403 without InvalidCaptchaException (at most once, if ClearCSRF supported)
+        E->>S: ClearCSRF() + EnsureCSRF()
+        S->>U: GET / (refresh CSRF token)
+        U-->>S: fresh CSRF token
+        E->>S: replay initial POST once with fresh CSRF
+        S->>U: request
+        U-->>S: response
+    end
     alt success
         S-->>E: RID
     else verified InvalidCaptchaException (bounded retries)
@@ -255,13 +273,22 @@ submission route. A route cannot redirect the request to another origin.
 
 ## Retry safety
 
-The only automatic replay is the verified CAPTCHA branch. It reuses the built
-submission and adds the challenge answer. Challenge attempts (fetching,
-solving/normalizing, and re-POSTing) are bounded by `MaxCaptchaRetries` (with
-zero or negative values disabling retries); solver, normalization, or fetch
-failures retry with a fresh challenge while the budget and context allow, and
-an exhausted budget returns `ErrCaptchaRequired` or `ErrSubmissionRejected`
-without starting an unbounded answer loop.
+Automatic replay is limited to two bounded cases:
+
+- **Initial stale-CSRF refresh**: if the initial POST (`answer == nil`) returns
+  HTTP 403 without `InvalidCaptchaException`, CSRF has not already been
+  refreshed in this `Execute` call, and the session supports `ClearCSRF()`,
+  `SubmissionExecutor` clears and refreshes the CSRF token via `EnsureCSRF`,
+  rebuilds the request headers, and replays the initial POST at most once.
+  CAPTCHA-bearing POSTs (`answer != nil`), HTTP 401, HTTP 5xx, and transport
+  errors never trigger this refresh or replay.
+- **Verified CAPTCHA retry**: reuses the built submission and adds the
+  challenge answer. Challenge attempts (fetching, solving/normalizing, and
+  re-POSTing) are bounded by `MaxCaptchaRetries` (with zero or negative values
+  disabling retries); solver, normalization, or fetch failures retry with a
+  fresh challenge while the budget and context allow, and an exhausted budget
+  returns `ErrCaptchaRequired` or `ErrSubmissionRejected` without starting an
+  unbounded answer loop.
 
 Transport errors are never retried at this layer. A lost success response may
 already have created a RID, so blind replay can create a duplicate submission.
@@ -303,6 +330,10 @@ Errors never include source text, cookies, CSRF values, or CAPTCHA answers.
 - The encoder does not read the catalog.
 - The executor performs no construction-time checks.
 - Submission and CAPTCHA paths come from one validated runtime route snapshot.
+- Initial non-CAPTCHA 403 refreshes a stale CSRF token at most once when
+  `ClearCSRF()` is supported, updates headers for any subsequent CAPTCHA
+  challenge/retry, wraps refresh errors as preparation errors, and never replays
+  CAPTCHA-bearing POSTs or sessions without `ClearCSRF()`.
 - CAPTCHA retry reuses the same final `Submission` and adds only the answer.
 - CAPTCHA retries stop at the configured bound.
 - A transport failure after a POST is reported, not replayed.
