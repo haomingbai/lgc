@@ -1,4 +1,4 @@
-package deepseekocr
+package ocr
 
 import (
 	"errors"
@@ -18,6 +18,7 @@ var secretReferencePattern = regexp.MustCompile(`^env:[A-Za-z_][A-Za-z0-9_]*$`)
 type configWire struct {
 	BaseURL             string               `json:"base_url"`
 	Endpoint            string               `json:"endpoint"`
+	API                 string               `json:"api"`
 	Purpose             string               `json:"purpose"`
 	APIKeyRef           *string              `json:"api_key_ref"`
 	APIKey              *string              `json:"api_key"`
@@ -75,6 +76,10 @@ func decodeConfigDocument(
 		return Config{}, configWire{}, err
 	}
 
+	api := strings.TrimSpace(wire.API)
+	if api == "" {
+		api = defaultAPI
+	}
 	purpose := strings.TrimSpace(wire.Purpose)
 	if purpose == "" {
 		purpose = defaultPurpose
@@ -83,6 +88,7 @@ func decodeConfigDocument(
 	config := Config{
 		BaseURL:  strings.TrimSpace(wire.BaseURL),
 		Endpoint: strings.TrimSpace(wire.Endpoint),
+		API:      api,
 		Purpose:  purpose,
 	}
 	if wire.APIKeyRef != nil {
@@ -105,6 +111,11 @@ func validateCoreFields(
 	timeout *pluginutil.Duration,
 	requireTimeout bool,
 ) error {
+	switch config.API {
+	case APIDeepSeek:
+	default:
+		return errors.New("api must be deepseek")
+	}
 	if config.Endpoint == "" {
 		if config.BaseURL == "" {
 			return errors.New("base_url or endpoint is required")

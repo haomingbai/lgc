@@ -1,4 +1,4 @@
-package deepseekocr
+package ocr
 
 import (
 	"context"

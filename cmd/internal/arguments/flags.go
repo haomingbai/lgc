@@ -16,26 +16,27 @@ type commandFlags struct {
 	judgeTimeout   time.Duration
 	pollInterval   time.Duration
 
-	captchaProvider             string
-	captchaStrategy             string
-	captchaProviders            []string
-	captchaRetries              int
-	captchaCommand              string
-	captchaArgs                 []string
-	captchaEndpoint             string
-	captchaModel                string
-	captchaAPIKeyEnv            string
-	captchaThinking             bool
-	captchaDeepSeekOCRBaseURL   string
-	captchaDeepSeekOCRPurpose   string
-	captchaDeepSeekOCRAPIKeyEnv string
-	captchaDeepSeekOCRRetries   int
-	captchaMultimodalBaseURL    string
-	captchaMultimodalAPI        string
-	captchaMultimodalModel      string
-	captchaMultimodalAPIKeyEnv  string
-	captchaMultimodalThinking   bool
-	captchaMultimodalRetries    int
+	captchaProvider            string
+	captchaStrategy            string
+	captchaProviders           []string
+	captchaRetries             int
+	captchaCommand             string
+	captchaArgs                []string
+	captchaEndpoint            string
+	captchaModel               string
+	captchaAPIKeyEnv           string
+	captchaThinking            bool
+	captchaOCRBaseURL          string
+	captchaOCRAPI              string
+	captchaOCRPurpose          string
+	captchaOCRAPIKeyEnv        string
+	captchaOCRRetries          int
+	captchaMultimodalBaseURL   string
+	captchaMultimodalAPI       string
+	captchaMultimodalModel     string
+	captchaMultimodalAPIKeyEnv string
+	captchaMultimodalThinking  bool
+	captchaMultimodalRetries   int
 
 	help bool
 
@@ -123,10 +124,11 @@ func addCommonFlags(flagSet *pflag.FlagSet, values *commandFlags) {
 	flagSet.StringVarP(&values.captchaModel, "captcha-model", "", "", "model name for the multimodal CAPTCHA provider")
 	flagSet.StringVarP(&values.captchaAPIKeyEnv, "captcha-api-key-env", "", "", "environment variable holding the API key for the selected CAPTCHA provider")
 	flagSet.BoolVarP(&values.captchaThinking, "captcha-thinking", "", false, "enable model thinking for the multimodal CAPTCHA provider")
-	flagSet.StringVarP(&values.captchaDeepSeekOCRBaseURL, "captcha-deepseek-ocr-base-url", "", "", "base URL for the DeepSeek OCR CAPTCHA provider")
-	flagSet.StringVarP(&values.captchaDeepSeekOCRPurpose, "captcha-deepseek-ocr-purpose", "", "", "DeepSeek OCR purpose: text_recognition or rich_layout_recognition")
-	flagSet.StringVarP(&values.captchaDeepSeekOCRAPIKeyEnv, "captcha-deepseek-ocr-api-key-env", "", "", "environment variable holding the DeepSeek OCR API key")
-	flagSet.IntVarP(&values.captchaDeepSeekOCRRetries, "captcha-deepseek-ocr-retries", "", 0, "transport retry bound for the DeepSeek OCR CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaOCRBaseURL, "captcha-ocr-base-url", "", "", "base URL for the OCR CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaOCRAPI, "captcha-ocr-api", "", "", "OCR API backend: deepseek")
+	flagSet.StringVarP(&values.captchaOCRPurpose, "captcha-ocr-purpose", "", "", "OCR purpose: text_recognition or rich_layout_recognition")
+	flagSet.StringVarP(&values.captchaOCRAPIKeyEnv, "captcha-ocr-api-key-env", "", "", "environment variable holding the OCR API key")
+	flagSet.IntVarP(&values.captchaOCRRetries, "captcha-ocr-retries", "", 0, "transport retry bound for the OCR CAPTCHA provider")
 	flagSet.StringVarP(&values.captchaMultimodalBaseURL, "captcha-multimodal-base-url", "", "", "base URL for the multimodal CAPTCHA provider")
 	flagSet.StringVarP(&values.captchaMultimodalAPI, "captcha-multimodal-api", "", "", "multimodal API protocol: chat_completions, responses, or anthropics")
 	flagSet.StringVarP(&values.captchaMultimodalModel, "captcha-multimodal-model", "", "", "model name for the multimodal CAPTCHA provider")

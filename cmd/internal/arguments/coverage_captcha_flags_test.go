@@ -14,7 +14,7 @@ func TestCoverageCaptchaStrategyAndProviderFlags(t *testing.T) {
 	inv, err := reader.Read([]string{
 		"config", "show",
 		"--captcha-strategy", "round_robin",
-		"--captcha-providers", "lgc.captcha.deepseek_ocr",
+		"--captcha-providers", "lgc.captcha.ocr",
 		"--captcha-providers", "lgc.captcha.multimodal",
 		"--captcha-retries", "3",
 	})
@@ -43,16 +43,17 @@ func TestCoverageCaptchaStrategyAndProviderFlags(t *testing.T) {
 	}
 }
 
-func TestCoverageDeepSeekOCRAndMultimodalFlags(t *testing.T) {
+func TestCoverageOCRAndMultimodalFlags(t *testing.T) {
 	t.Parallel()
 
 	reader := NewReader()
 	inv, err := reader.Read([]string{
 		"config", "show",
-		"--captcha-deepseek-ocr-base-url", "https://api.deepseek.com",
-		"--captcha-deepseek-ocr-purpose", "rich_layout_recognition",
-		"--captcha-deepseek-ocr-api-key-env", "OCR_KEY",
-		"--captcha-deepseek-ocr-retries", "2",
+		"--captcha-ocr-base-url", "https://api.deepseek.com",
+		"--captcha-ocr-api", "deepseek",
+		"--captcha-ocr-purpose", "rich_layout_recognition",
+		"--captcha-ocr-api-key-env", "OCR_KEY",
+		"--captcha-ocr-retries", "2",
 		"--captcha-multimodal-base-url", "https://api.deepseek.com",
 		"--captcha-multimodal-api", "responses",
 		"--captcha-multimodal-model", "deepseek-flash",
@@ -63,17 +64,20 @@ func TestCoverageDeepSeekOCRAndMultimodalFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read valid OCR/multimodal flags: %v", err)
 	}
-	if !inv.CaptchaDeepSeekOCRBaseURLSet || inv.CaptchaDeepSeekOCRBaseURL != "https://api.deepseek.com" {
-		t.Fatalf("DeepSeekOCRBaseURL = %q (%v)", inv.CaptchaDeepSeekOCRBaseURL, inv.CaptchaDeepSeekOCRBaseURLSet)
+	if !inv.CaptchaOCRBaseURLSet || inv.CaptchaOCRBaseURL != "https://api.deepseek.com" {
+		t.Fatalf("OCRBaseURL = %q (%v)", inv.CaptchaOCRBaseURL, inv.CaptchaOCRBaseURLSet)
 	}
-	if !inv.CaptchaDeepSeekOCRPurposeSet || inv.CaptchaDeepSeekOCRPurpose != "rich_layout_recognition" {
-		t.Fatalf("DeepSeekOCRPurpose = %q (%v)", inv.CaptchaDeepSeekOCRPurpose, inv.CaptchaDeepSeekOCRPurposeSet)
+	if !inv.CaptchaOCRAPISet || inv.CaptchaOCRAPI != "deepseek" {
+		t.Fatalf("OCRAPI = %q (%v)", inv.CaptchaOCRAPI, inv.CaptchaOCRAPISet)
 	}
-	if !inv.CaptchaDeepSeekOCRAPIKeyEnvSet || inv.CaptchaDeepSeekOCRAPIKeyEnv != "OCR_KEY" {
-		t.Fatalf("DeepSeekOCRAPIKeyEnv = %q (%v)", inv.CaptchaDeepSeekOCRAPIKeyEnv, inv.CaptchaDeepSeekOCRAPIKeyEnvSet)
+	if !inv.CaptchaOCRPurposeSet || inv.CaptchaOCRPurpose != "rich_layout_recognition" {
+		t.Fatalf("OCRPurpose = %q (%v)", inv.CaptchaOCRPurpose, inv.CaptchaOCRPurposeSet)
 	}
-	if !inv.CaptchaDeepSeekOCRRetriesSet || inv.CaptchaDeepSeekOCRRetries != 2 {
-		t.Fatalf("DeepSeekOCRRetries = %d (%v)", inv.CaptchaDeepSeekOCRRetries, inv.CaptchaDeepSeekOCRRetriesSet)
+	if !inv.CaptchaOCRAPIKeyEnvSet || inv.CaptchaOCRAPIKeyEnv != "OCR_KEY" {
+		t.Fatalf("OCRAPIKeyEnv = %q (%v)", inv.CaptchaOCRAPIKeyEnv, inv.CaptchaOCRAPIKeyEnvSet)
+	}
+	if !inv.CaptchaOCRRetriesSet || inv.CaptchaOCRRetries != 2 {
+		t.Fatalf("OCRRetries = %d (%v)", inv.CaptchaOCRRetries, inv.CaptchaOCRRetriesSet)
 	}
 	if !inv.CaptchaMultimodalBaseURLSet || inv.CaptchaMultimodalBaseURL != "https://api.deepseek.com" {
 		t.Fatalf("MultimodalBaseURL = %q (%v)", inv.CaptchaMultimodalBaseURL, inv.CaptchaMultimodalBaseURLSet)
@@ -95,10 +99,11 @@ func TestCoverageDeepSeekOCRAndMultimodalFlags(t *testing.T) {
 	}
 
 	invalidCases := [][]string{
-		{"config", "show", "--captcha-deepseek-ocr-base-url", "  "},
-		{"config", "show", "--captcha-deepseek-ocr-purpose", "  "},
-		{"config", "show", "--captcha-deepseek-ocr-api-key-env", "1BAD"},
-		{"config", "show", "--captcha-deepseek-ocr-retries", "-1"},
+		{"config", "show", "--captcha-ocr-base-url", "  "},
+		{"config", "show", "--captcha-ocr-api", "  "},
+		{"config", "show", "--captcha-ocr-purpose", "  "},
+		{"config", "show", "--captcha-ocr-api-key-env", "1BAD"},
+		{"config", "show", "--captcha-ocr-retries", "-1"},
 		{"config", "show", "--captcha-multimodal-base-url", "  "},
 		{"config", "show", "--captcha-multimodal-api", "  "},
 		{"config", "show", "--captcha-multimodal-model", "  "},

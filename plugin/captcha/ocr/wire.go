@@ -1,4 +1,4 @@
-package deepseekocr
+package ocr
 
 type ocrResponse struct {
 	Pages []ocrPage `json:"pages"`

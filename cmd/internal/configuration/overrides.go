@@ -49,10 +49,11 @@ func applyGeneralOverrides(file *File, invocation arguments.Invocation) {
 func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 	commandOverrides := invocation.CaptchaCommandSet || invocation.CaptchaArgsSet
 	sharedAPIOverrides := invocation.CaptchaEndpointSet || invocation.CaptchaAPIKeyEnvSet
-	ocrOverrides := invocation.CaptchaDeepSeekOCRBaseURLSet ||
-		invocation.CaptchaDeepSeekOCRPurposeSet ||
-		invocation.CaptchaDeepSeekOCRAPIKeyEnvSet ||
-		invocation.CaptchaDeepSeekOCRRetriesSet
+	ocrOverrides := invocation.CaptchaOCRBaseURLSet ||
+		invocation.CaptchaOCRAPISet ||
+		invocation.CaptchaOCRPurposeSet ||
+		invocation.CaptchaOCRAPIKeyEnvSet ||
+		invocation.CaptchaOCRRetriesSet
 	multimodalOverrides := invocation.CaptchaMultimodalBaseURLSet ||
 		invocation.CaptchaMultimodalAPISet ||
 		invocation.CaptchaModelSet ||
@@ -81,7 +82,7 @@ func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 	}
 	if ocrOverrides && !isRoundRobin && captchaProvider != DefaultCaptchaProviderID {
 		return usageError(
-			"--captcha-deepseek-ocr-* flags require CAPTCHA provider %q or round_robin strategy",
+			"--captcha-ocr-* flags require CAPTCHA provider %q or round_robin strategy",
 			DefaultCaptchaProviderID,
 		)
 	}
@@ -172,25 +173,30 @@ func applyOCRCaptchaOverrides(
 	providerConfig port.ProviderConfig,
 	invocation arguments.Invocation,
 ) error {
-	if invocation.CaptchaDeepSeekOCRBaseURLSet {
-		if err := setJSONField(providerConfig, "base_url", invocation.CaptchaDeepSeekOCRBaseURL); err != nil {
+	if invocation.CaptchaOCRBaseURLSet {
+		if err := setJSONField(providerConfig, "base_url", invocation.CaptchaOCRBaseURL); err != nil {
 			return err
 		}
 		delete(providerConfig, "endpoint")
 	}
-	if invocation.CaptchaDeepSeekOCRPurposeSet {
-		if err := setJSONField(providerConfig, "purpose", invocation.CaptchaDeepSeekOCRPurpose); err != nil {
+	if invocation.CaptchaOCRAPISet {
+		if err := setJSONField(providerConfig, "api", invocation.CaptchaOCRAPI); err != nil {
 			return err
 		}
 	}
-	if invocation.CaptchaDeepSeekOCRAPIKeyEnvSet {
-		if err := setJSONField(providerConfig, "api_key_ref", "env:"+invocation.CaptchaDeepSeekOCRAPIKeyEnv); err != nil {
+	if invocation.CaptchaOCRPurposeSet {
+		if err := setJSONField(providerConfig, "purpose", invocation.CaptchaOCRPurpose); err != nil {
+			return err
+		}
+	}
+	if invocation.CaptchaOCRAPIKeyEnvSet {
+		if err := setJSONField(providerConfig, "api_key_ref", "env:"+invocation.CaptchaOCRAPIKeyEnv); err != nil {
 			return err
 		}
 		delete(providerConfig, "api_key")
 	}
-	if invocation.CaptchaDeepSeekOCRRetriesSet {
-		if err := setJSONField(providerConfig, "max_transport_retries", invocation.CaptchaDeepSeekOCRRetries); err != nil {
+	if invocation.CaptchaOCRRetriesSet {
+		if err := setJSONField(providerConfig, "max_transport_retries", invocation.CaptchaOCRRetries); err != nil {
 			return err
 		}
 	}

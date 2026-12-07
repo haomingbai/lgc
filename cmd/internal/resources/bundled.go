@@ -16,8 +16,8 @@ import (
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
 	captchacommand "github.com/haomingbai/lgc/plugin/captcha/command"
-	captchadeepseekocr "github.com/haomingbai/lgc/plugin/captcha/deepseekocr"
 	captchamultimodal "github.com/haomingbai/lgc/plugin/captcha/multimodal"
+	captchaocr "github.com/haomingbai/lgc/plugin/captcha/ocr"
 	problemhttp "github.com/haomingbai/lgc/plugin/problem/http"
 	sessionfile "github.com/haomingbai/lgc/plugin/sessionstore/file"
 )
@@ -36,7 +36,7 @@ func NewBundledRegistry() (*Registry, error) {
 	providers := []port.Provider{
 		captchacommand.NewProvider(),
 		captchamultimodal.NewProvider(),
-		captchadeepseekocr.NewProvider(),
+		captchaocr.NewProvider(),
 		sessionfile.NewProvider(),
 		problemhttp.NewProvider(),
 	}

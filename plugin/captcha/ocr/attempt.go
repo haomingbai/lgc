@@ -1,4 +1,4 @@
-package deepseekocr
+package ocr
 
 import (
 	"bytes"
@@ -13,61 +13,9 @@ import (
 	"net/textproto"
 	"strings"
 	"time"
-
-	"github.com/haomingbai/lgc/lib/captcha"
 )
 
-func (s *Solver) attempt(ctx context.Context, body []byte, contentType string) (string, bool, error) {
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		s.config.Endpoint,
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return "", false, errors.New("build ocr request")
-	}
-	request.Header.Set("Content-Type", contentType)
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Authorization", "Bearer "+s.config.APIKey)
-	request.Header.Set("User-Agent", "lgc-captcha/1")
-
-	response, err := s.client.Do(request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		return "", true, errors.New("ocr request failed")
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxDiscardBytes))
-		_ = response.Body.Close()
-	}()
-
-	if response.StatusCode != http.StatusOK {
-		return "", transientStatus(response.StatusCode),
-			fmt.Errorf("ocr endpoint returned status %d", response.StatusCode)
-	}
-
-	payload, exceeded, err := readBounded(response.Body, s.config.MaxResponseBytes)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		return "", true, errors.New("ocr response read failed")
-	}
-	if exceeded {
-		return "", false, errors.New("ocr response exceeds the configured bound")
-	}
-
-	answer, err := decodeOCRAnswer(payload, s.config.MaxAnswerBytes)
-	if err != nil {
-		return "", false, err
-	}
-	return answer, false, nil
-}
-
-func decodeOCRAnswer(payload []byte, maxAnswerBytes int) (string, error) {
+func decodeOCRText(payload []byte) (string, error) {
 	var decoded ocrResponse
 	if err := json.Unmarshal(payload, &decoded); err != nil {
 		return "", errors.New("ocr response is malformed")
@@ -81,7 +29,7 @@ func decodeOCRAnswer(payload []byte, maxAnswerBytes int) (string, error) {
 	if decoded.Pages[0].FinishReason == "length" {
 		return "", errors.New("ocr response was truncated")
 	}
-	return captcha.NormalizeAnswer(decoded.Pages[0].Text, maxAnswerBytes)
+	return decoded.Pages[0].Text, nil
 }
 
 func buildMultipartRequest(purpose, mediaType string, image []byte) ([]byte, string, error) {
@@ -158,8 +106,7 @@ func readBounded(reader io.Reader, limit int64) ([]byte, bool, error) {
 
 func transientStatus(code int) bool {
 	switch code {
-	case http.StatusRequestTimeout,
-		http.StatusTooManyRequests,
+	case http.StatusTooManyRequests,
 		http.StatusInternalServerError,
 		http.StatusBadGateway,
 		http.StatusServiceUnavailable,

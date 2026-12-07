@@ -17,7 +17,7 @@ import (
 
 const (
 	// DefaultCaptchaProviderID is the default CAPTCHA provider identifier.
-	DefaultCaptchaProviderID = "lgc.captcha.deepseek_ocr"
+	DefaultCaptchaProviderID = "lgc.captcha.ocr"
 	// MultimodalCaptchaProviderID is the multimodal-model CAPTCHA provider identifier.
 	MultimodalCaptchaProviderID = "lgc.captcha.multimodal"
 	// CommandCaptchaProviderID is the external-command CAPTCHA provider identifier.

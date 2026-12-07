@@ -1,5 +1,5 @@
-// Package deepseekocr provides the DeepSeek OCR API CAPTCHA solver.
-package deepseekocr
+// Package ocr provides the OCR API CAPTCHA solver.
+package ocr
 
 import (
 	"context"
@@ -16,11 +16,15 @@ import (
 
 const (
 	// ProviderID is the stable configuration identifier for this provider.
-	ProviderID = "lgc.captcha.deepseek_ocr"
+	ProviderID = "lgc.captcha.ocr"
 	// APIVersion is the extension API version implemented by this provider.
 	APIVersion = 1
 
+	// APIDeepSeek selects the DeepSeek OCR API backend.
+	APIDeepSeek = "deepseek"
+
 	defaultBaseURL          = "https://api.deepseek.com"
+	defaultAPI              = APIDeepSeek
 	defaultOCRPath          = "/v1/tools/ocr"
 	defaultPurpose          = "text_recognition"
 	defaultAPIKeyRef        = "env:LGC_CAPTCHA_API_KEY"
@@ -38,10 +42,11 @@ const (
 	backoffCap              = 2 * time.Second
 )
 
-// Config contains the DeepSeek OCR CAPTCHA provider settings.
+// Config contains the OCR CAPTCHA provider settings.
 type Config struct {
 	BaseURL             string        `json:"base_url"`
 	Endpoint            string        `json:"endpoint,omitempty"`
+	API                 string        `json:"api"`
 	Purpose             string        `json:"purpose"`
 	APIKeyRef           string        `json:"api_key_ref"`
 	APIKey              string        `json:"api_key,omitempty"` // resolved transiently by cmd
@@ -92,6 +97,7 @@ func (*Provider) ValidateConfig(providerConfig port.ProviderConfig) error {
 func (*Provider) DefaultConfig() port.ProviderConfig {
 	return port.ProviderConfig{
 		"base_url":              pluginutil.MarshalRaw(defaultBaseURL),
+		"api":                   pluginutil.MarshalRaw(defaultAPI),
 		"purpose":               pluginutil.MarshalRaw(defaultPurpose),
 		"api_key_ref":           pluginutil.MarshalRaw(defaultAPIKeyRef),
 		"timeout":               pluginutil.MarshalRaw(defaultTimeoutString),
@@ -127,13 +133,17 @@ func NewSolver(
 			return http.ErrUseLastResponse
 		},
 	}
-	return &Solver{config: config, client: client}, nil
+	ocrProvider, err := newOCRProvider(config, client)
+	if err != nil {
+		return nil, domain.Wrap(domain.ErrPlugin, operation, err)
+	}
+	return &Solver{config: config, ocrProvider: ocrProvider}, nil
 }
 
 // Solver implements the OCR CAPTCHA capability.
 type Solver struct {
-	config Config
-	client *http.Client
+	config      Config
+	ocrProvider OCRProvider
 }
 
 // Solve sends one fetched challenge to the configured OCR endpoint.
@@ -149,9 +159,10 @@ func (s *Solver) Solve(
 	if err != nil {
 		return "", domain.Wrap(domain.ErrCaptchaRequired, operation, err)
 	}
-	body, contentType, err := buildMultipartRequest(s.config.Purpose, mediaType, challenge.Image)
-	if err != nil {
-		return "", domain.Wrap(domain.ErrCaptchaRequired, operation, err)
+	request := OCRRequest{
+		MediaType: mediaType,
+		Image:     challenge.Image,
+		Purpose:   s.config.Purpose,
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, s.config.Timeout)
@@ -165,9 +176,13 @@ func (s *Solver) Solve(
 				return "", domain.Wrap(domain.ErrCaptchaRequired, operation, pluginutil.ContextCause(ctx, runCtx))
 			}
 		}
-		answer, retryable, err := s.attempt(runCtx, body, contentType)
+		rawText, retryable, err := s.ocrProvider.Recognize(runCtx, request)
 		if err == nil {
-			return answer, nil
+			answer, normErr := captcha.NormalizeAnswer(rawText, s.config.MaxAnswerBytes)
+			if normErr == nil {
+				return answer, nil
+			}
+			return "", domain.Wrap(domain.ErrCaptchaRequired, operation, normErr)
 		}
 		lastErr = err
 		if runCtx.Err() != nil {
