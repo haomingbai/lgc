@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
@@ -68,6 +69,72 @@ func (r *roundRobinCaptchaSolver) Solve(
 	index := r.next.Add(1) - 1
 	solver := r.solvers[index%uint64(len(r.solvers))]
 	return solver.Solve(ctx, challenge)
+}
+
+type lazyCaptchaSolver struct {
+	generator *Generator
+	cfg       configuration.Configuration
+
+	mu          sync.Mutex
+	closed      bool
+	initialized bool
+	solver      port.CaptchaSolver
+	openErr     error
+	resources   *ExecutionResources
+}
+
+func (s *lazyCaptchaSolver) Solve(
+	ctx context.Context,
+	challenge domain.CaptchaChallenge,
+) (string, error) {
+	if s.generator == nil {
+		return "", pluginError(
+			"open CAPTCHA solver",
+			errors.New("CAPTCHA solver generator is nil"),
+		)
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return "", pluginError(
+			"open CAPTCHA solver",
+			errors.New("CAPTCHA solver is closed"),
+		)
+	}
+	if !s.initialized {
+		s.initialized = true
+		opened := &ExecutionResources{}
+		solver, err := s.generator.openConfiguredCaptcha(ctx, s.cfg, opened)
+		if err != nil {
+			_ = opened.Close()
+			s.openErr = err
+		} else {
+			s.solver = solver
+			s.resources = opened
+		}
+	}
+	solver := s.solver
+	openErr := s.openErr
+	s.mu.Unlock()
+
+	if openErr != nil {
+		return "", openErr
+	}
+	return solver.Solve(ctx, challenge)
+}
+
+func (s *lazyCaptchaSolver) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	res := s.resources
+	s.resources = nil
+	s.mu.Unlock()
+
+	return res.Close()
 }
 
 func (g *Generator) openConfiguredCaptcha(

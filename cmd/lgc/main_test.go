@@ -28,6 +28,7 @@ type fakeLuogu struct {
 	recordRequests      int32
 	captchaRejects      int32
 	captchaFetches      int32
+	skipSubmitCaptcha   atomic.Bool
 	submitPosts         int32
 	loginCaptchaRejects int32
 	loginCaptchaFetches int32
@@ -124,6 +125,11 @@ func newFakeLuogu(t *testing.T) *fakeLuogu {
 		fake.mu.Lock()
 		fake.lastSubmit = payload
 		fake.mu.Unlock()
+		if fake.skipSubmitCaptcha.Load() {
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(writer, `{"rid":123456}`)
+			return
+		}
 		captcha, _ := payload["captcha"].(string)
 		if captcha == "abcd" {
 			if remaining := atomic.LoadInt32(&fake.captchaRejects); remaining > 0 {
@@ -192,6 +198,10 @@ func (f *fakeLuogu) setCaptchaRejects(count int32) {
 	atomic.StoreInt32(&f.captchaRejects, count)
 }
 
+func (f *fakeLuogu) setSkipSubmitCaptcha(skip bool) {
+	f.skipSubmitCaptcha.Store(skip)
+}
+
 func (f *fakeLuogu) setLoginCaptchaRejects(count int32) {
 	atomic.StoreInt32(&f.loginCaptchaRejects, count)
 }
@@ -252,6 +262,16 @@ func writeTestConfig(
 	serverURL, configPath, account, language, judgeTimeout string,
 ) string {
 	t.Helper()
+	return writeTestConfigWithOCRKey(
+		t, serverURL, configPath, account, language, judgeTimeout, "test-api-key",
+	)
+}
+
+func writeTestConfigWithOCRKey(
+	t *testing.T,
+	serverURL, configPath, account, language, judgeTimeout, ocrAPIKey string,
+) string {
+	t.Helper()
 	file := defaultTestFile(t)
 	file.BaseURL = serverURL
 	file.Account = account
@@ -262,7 +282,7 @@ func writeTestConfig(
 	file.SessionDir = sessionDirectory
 	ocrConfig := file.PluginConfig[configuration.DefaultCaptchaProviderID]
 	setJSONField(t, ocrConfig, "endpoint", serverURL+"/v1/tools/ocr")
-	setJSONField(t, ocrConfig, "api_key", "test-api-key")
+	setJSONField(t, ocrConfig, "api_key", ocrAPIKey)
 	encoded, err := configuration.Encode(file)
 	if err != nil {
 		t.Fatalf("encode configuration: %v", err)
@@ -274,6 +294,16 @@ func writeTestConfig(
 		t.Fatalf("write configuration: %v", err)
 	}
 	return sessionDirectory
+}
+
+func setupCLIEnv(t *testing.T) string {
+	t.Helper()
+	configDirectory := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configDirectory)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LGC_PASSWORD", "secret")
+	return filepath.Join(configDirectory, "lgc", "config.json")
 }
 
 func runCLI(t *testing.T, stdin io.Reader, args ...string) (int, string, string) {

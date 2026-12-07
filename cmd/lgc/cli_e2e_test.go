@@ -443,3 +443,53 @@ func TestCLISubmitInfersLanguageFromSourceExtension(t *testing.T) {
 		t.Fatalf("submit posts = %d, want 0", got)
 	}
 }
+
+func TestCLISubmitLazyCaptchaWithEmptyAPIKey(t *testing.T) {
+	fake := newFakeLuogu(t)
+	configPath := setupCLIEnv(t)
+	writeTestConfigWithOCRKey(t, fake.server.URL, configPath, "tester", "C++20", "5s", "")
+
+	code, _, stderr := runCLI(
+		t, nil,
+		"login", "--config", configPath, "--captcha-api-key", "test-api-key", "--json",
+	)
+	if code != 0 {
+		t.Fatalf("login exit = %d, stderr = %s", code, stderr)
+	}
+
+	fake.setSkipSubmitCaptcha(true)
+	fake.resetCounters()
+	code, stdout, stderr := runCLI(
+		t, nil,
+		"submit", "P1001", "--config", configPath, "--code", "int main() {}", "--json",
+	)
+	if code != 0 {
+		t.Fatalf("unchallenged submit exit = %d, stderr = %s, stdout = %s", code, stderr, stdout)
+	}
+	if got := fake.challengeFetches(); got != 0 {
+		t.Fatalf("unchallenged challenge fetches = %d, want 0", got)
+	}
+
+	fake.setSkipSubmitCaptcha(false)
+	code, stdout, _ = runCLI(
+		t, nil,
+		"submit", "P1001", "--config", configPath, "--code", "int main() {}", "--json",
+	)
+	if code != 3 {
+		t.Fatalf("challenged submit exit = %d, want 3; stdout = %s", code, stdout)
+	}
+	var errResult struct {
+		OK    bool `json:"ok"`
+		Error *struct {
+			Category string `json:"category"`
+			Message  string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &errResult); err != nil {
+		t.Fatalf("decode error result: %v", err)
+	}
+	if errResult.OK || errResult.Error == nil || errResult.Error.Category != "plugin" ||
+		!strings.Contains(errResult.Error.Message, "api_key is required") {
+		t.Fatalf("error result = %+v, want plugin error containing api_key is required", errResult)
+	}
+}

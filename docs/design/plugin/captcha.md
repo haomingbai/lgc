@@ -164,7 +164,11 @@ challenge image bytes.
 
 ## Lifecycle and concurrency
 
-- A solver factory validates configuration before the first challenge.
+- A solver factory validates configuration before solving a challenge: `login`
+  opens the configured solver eagerly during resource generation, while `submit`
+  opens it lazily on the first upstream `403 InvalidCaptchaException` challenge
+  so unchallenged submissions succeed even when the configured solver has an
+  unpopulated `api_key`.
 - A solver may receive concurrent `Solve` calls; each call has an independent
   temporary resource and cancellation path.
 - One `Solve` call produces at most one answer.
@@ -178,7 +182,8 @@ challenge image bytes.
 
 | Condition | Result |
 |---|---|
-| Selected provider invalid or missing configuration | `ErrPlugin` or a configuration usage error before login |
+| Selected provider invalid or missing configuration (`login`) | `ErrPlugin` or a configuration usage error before login |
+| Selected provider invalid or missing configuration (`submit`) | Unchallenged submission proceeds; an upstream challenge opens the solver lazily and fails as `ErrPlugin` |
 | No provider selected for `login` | `ErrPlugin` during resource generation, before the password prompt |
 | No provider selected for `submit` | Submission proceeds; an upstream challenge then fails as `ErrCaptchaRequired` |
 | Challenge image empty | `ErrCaptchaRequired` |

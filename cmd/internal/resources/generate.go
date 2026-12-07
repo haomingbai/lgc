@@ -96,10 +96,7 @@ func (g *Generator) generateSubmit(
 			errors.New("submit requires a language: pass --lang, set language in the configuration, or use --source with a recognized file extension"),
 		)
 	}
-	solver, err := g.openOptionalCaptcha(ctx, cfg, bundle)
-	if err != nil {
-		return err
-	}
+	solver := g.openOptionalSubmitCaptcha(cfg, bundle)
 	luoguSession, err := session.RestoreSession(session.SessionOptions{
 		BaseURL:        cfg.BaseURL,
 		RequestTimeout: cfg.RequestTimeout,
@@ -221,15 +218,19 @@ func (g *Generator) loadSubmitSession(
 	return store, snapshot, nil
 }
 
-func (g *Generator) openOptionalCaptcha(
-	ctx context.Context,
+func (g *Generator) openOptionalSubmitCaptcha(
 	cfg configuration.Configuration,
 	bundle *ExecutionResources,
-) (port.CaptchaSolver, error) {
+) port.CaptchaSolver {
 	if cfg.CaptchaStrategy != configuration.CaptchaStrategyRoundRobin && cfg.Plugins.Captcha == "" {
-		return nil, nil
+		return nil
 	}
-	return g.openConfiguredCaptcha(ctx, cfg, bundle)
+	solver := &lazyCaptchaSolver{
+		generator: g,
+		cfg:       cfg,
+	}
+	bundle.track(solver)
+	return solver
 }
 
 func (g *Generator) openOptionalRecordUpdate(

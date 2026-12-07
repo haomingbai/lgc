@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/haomingbai/lgc/cmd/internal/arguments"
@@ -75,38 +77,60 @@ func TestCoverageGenerateSubmitNoNetworkIO(t *testing.T) {
 	}
 }
 
-func TestCoverageGenerateSubmitWithCaptcha(t *testing.T) {
+func generateLazySubmitBundle(
+	t *testing.T,
+	factory port.CaptchaFactory,
+) *ExecutionResources {
+	t.Helper()
 	registry := NewRegistry()
-	store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
-	cmdCovRegisterStore(t, registry, "test.store", store)
-	solver := &cmdCovSolver{}
+	cmdCovRegisterStore(t, registry, "test.store", &cmdCovStore{
+		envelope: cmdCovSessionEnvelope(t),
+		found:    true,
+	})
 	if err := registry.RegisterCaptcha(
 		cmdCovDescriptor("test.captcha", port.ProviderCaptcha),
-		func(context.Context, port.ProviderConfig) (port.CaptchaSolver, error) {
-			return solver, nil
-		},
+		factory,
 	); err != nil {
 		t.Fatalf("register CAPTCHA: %v", err)
 	}
-
 	bundle, err := NewGenerator(registry).Generate(
 		context.Background(),
 		cmdCovSubmitInvocation("int main() {}"),
 		cmdCovSubmitConfig(
 			"https://example.test",
 			t.TempDir(),
-			configuration.PluginSelection{
-				SessionStore: "test.store",
-				Captcha:      "test.captcha",
-			},
+			configuration.PluginSelection{SessionStore: "test.store", Captcha: "test.captcha"},
 			nil,
 		),
 	)
 	if err != nil {
 		t.Fatalf("submit generation with CAPTCHA failed: %v", err)
 	}
-	if bundle.Submit.CaptchaSolver != solver {
-		t.Fatalf("CAPTCHA solver = %v, want the registered fake", bundle.Submit.CaptchaSolver)
+	return bundle
+}
+
+func TestCoverageGenerateSubmitWithCaptcha(t *testing.T) {
+	solver := &cmdCovSolver{}
+	factoryCalls := 0
+	bundle := generateLazySubmitBundle(
+		t,
+		func(context.Context, port.ProviderConfig) (port.CaptchaSolver, error) {
+			factoryCalls++
+			return solver, nil
+		},
+	)
+	if factoryCalls != 0 {
+		t.Fatalf("factory calls during Generate = %d, want 0", factoryCalls)
+	}
+	if bundle.Submit.CaptchaSolver == nil {
+		t.Fatal("CAPTCHA solver is nil")
+	}
+	answer, err := bundle.Submit.CaptchaSolver.Solve(context.Background(), domain.CaptchaChallenge{})
+	if err != nil || answer != "answer" {
+		t.Fatalf("Solve = %q, %v; want answer, nil", answer, err)
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("factory calls after Solve = %d, want 1", factoryCalls)
 	}
 	if err := bundle.Close(); err != nil {
 		t.Fatalf("close failed: %v", err)
@@ -227,7 +251,7 @@ func TestCoverageGenerateSubmitFailures(t *testing.T) {
 		); err != nil {
 			t.Fatalf("register CAPTCHA: %v", err)
 		}
-		_, err := NewGenerator(registry).Generate(
+		bundle, err := NewGenerator(registry).Generate(
 			context.Background(),
 			cmdCovSubmitInvocation("code"),
 			cmdCovSubmitConfig(
@@ -242,8 +266,17 @@ func TestCoverageGenerateSubmitFailures(t *testing.T) {
 				},
 			),
 		)
-		if err == nil || !errors.Is(err, domain.ErrPlugin) {
-			t.Fatalf("error = %v, want ErrPlugin", err)
+		if err != nil {
+			t.Fatalf("Generate unexpectedly failed: %v", err)
+		}
+		defer func() { _ = bundle.Close() }()
+		if bundle.Submit.CaptchaSolver == nil {
+			t.Fatal("CAPTCHA solver is nil")
+		}
+		_, err = bundle.Submit.CaptchaSolver.Solve(context.Background(), domain.CaptchaChallenge{})
+		if err == nil || !errors.Is(err, domain.ErrPlugin) ||
+			!strings.Contains(err.Error(), "api_key is required") {
+			t.Fatalf("Solve error = %v, want ErrPlugin with api_key is required", err)
 		}
 	})
 
@@ -362,5 +395,77 @@ func TestCoverageGenerateSubmitSourceExtensionAllowsOmittedLanguage(t *testing.T
 	}
 	if bundle.Submit.SourceText != "int main() {}" {
 		t.Fatalf("SourceText = %q", bundle.Submit.SourceText)
+	}
+}
+
+func TestCoverageLazyCaptchaSolverCloseBeforeSolve(t *testing.T) {
+	var factoryCalls atomic.Int32
+	bundle := generateLazySubmitBundle(
+		t,
+		func(context.Context, port.ProviderConfig) (port.CaptchaSolver, error) {
+			factoryCalls.Add(1)
+			return &cmdCovSolver{}, nil
+		},
+	)
+	if err := bundle.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	_, err := bundle.Submit.CaptchaSolver.Solve(context.Background(), domain.CaptchaChallenge{})
+	if err == nil || !errors.Is(err, domain.ErrPlugin) ||
+		!strings.Contains(err.Error(), "CAPTCHA solver is closed") {
+		t.Fatalf("Solve after Close error = %v, want ErrPlugin closed error", err)
+	}
+	if factoryCalls.Load() != 0 {
+		t.Fatalf("factory calls = %d, want 0", factoryCalls.Load())
+	}
+}
+
+func TestCoverageLazyCaptchaSolverConcurrentSolve(t *testing.T) {
+	solver := &cmdCovSolver{}
+	var factoryCalls atomic.Int32
+	bundle := generateLazySubmitBundle(
+		t,
+		func(context.Context, port.ProviderConfig) (port.CaptchaSolver, error) {
+			factoryCalls.Add(1)
+			return solver, nil
+		},
+	)
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answer, solveErr := bundle.Submit.CaptchaSolver.Solve(
+				context.Background(),
+				domain.CaptchaChallenge{},
+			)
+			if solveErr != nil {
+				errs <- solveErr
+				return
+			}
+			if answer != "answer" {
+				errs <- errors.New("unexpected answer: " + answer)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for solveErr := range errs {
+		t.Fatalf("concurrent Solve failed: %v", solveErr)
+	}
+	if factoryCalls.Load() != 1 {
+		t.Fatalf("factory calls = %d, want 1", factoryCalls.Load())
+	}
+	if err := bundle.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if err := bundle.Close(); err != nil {
+		t.Fatalf("second Close failed: %v", err)
+	}
+	if solver.closes != 1 {
+		t.Fatalf("solver close count = %d, want 1", solver.closes)
 	}
 }
