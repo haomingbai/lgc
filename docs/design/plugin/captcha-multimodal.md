@@ -19,7 +19,8 @@ The wire protocol is owned by this plugin. The common library depends only on
 
 ```json
 {
-  "endpoint": "https://<model-endpoint>/v1/chat/completions",
+  "base_url": "https://api.deepseek.com",
+  "api": "chat_completions",
   "model": "<model-name>",
   "api_key_ref": "env:<API_KEY_VARIABLE>",
   "timeout": "60s",
@@ -35,7 +36,9 @@ The wire protocol is owned by this plugin. The common library depends only on
 
 | Field | Rule |
 |---|---|
-| `endpoint` | Required URL; HTTPS, or HTTP only for a loopback test server; credentials must not be embedded |
+| `base_url` | Base URL used to derive `endpoint` when `endpoint` is omitted; HTTPS, or HTTP only for a loopback test server |
+| `endpoint` | Optional explicit URL overriding `base_url` + API path; HTTPS, or HTTP only for a loopback test server; credentials must not be embedded |
+| `api` | Model API protocol: `chat_completions` (default), `responses`, or `anthropics` (selectable via `--captcha-multimodal-api`) |
 | `model` | Required non-empty provider-specific model identifier |
 | `api_key` | Optional literal API key; when non-empty it takes precedence over `api_key_ref` |
 | `api_key_ref` | Optional `env:<NAME>` secret reference; required when `api_key` is absent |
@@ -63,23 +66,25 @@ service.
 
 ## Internal client seam
 
-The provider normalizes vendor-specific APIs through one internal interface:
+The provider normalizes vendor-specific APIs through one internal `ModelProvider`
+interface:
 
 ```go
-type ImageQuestion struct {
+type ImageRequest struct {
 	Prompt    string
 	MediaType string
 	Image     []byte
 }
 
-type MultimodalClient interface {
-	Recognize(ctx context.Context, question ImageQuestion) (string, error)
+type ModelProvider interface {
+	Recognize(ctx context.Context, req ImageRequest) (rawText string, retryable bool, err error)
 }
 ```
 
-`ImageQuestion` is not a public library port. It lets one provider implementation
-support another API protocol while keeping `CaptchaSolver` stable. The bundled
-implementation sends the OpenAI-compatible request shape described below.
+`ModelProvider` is not a public library port. It decouples CAPTCHA OCR
+orchestration (validation, retries, answer extraction) from vendor wire
+protocols, with bundled implementations for `chat_completions`, `responses`, and
+`anthropics`.
 
 ## Request design
 
