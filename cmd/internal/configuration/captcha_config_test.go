@@ -158,7 +158,7 @@ func TestPartialProviderConfigurationKeepsDefaults(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.ocr": {"purpose": "rich_layout_recognition"}
+			"lgc.captcha.deepseek_ocr": {"purpose": "rich_layout_recognition"}
 		}
 	}`)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
@@ -182,7 +182,7 @@ func TestLiteralAPIKeyIsAccepted(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.ocr": {"api_key": "secret-value"}
+			"lgc.captcha.deepseek_ocr": {"api_key": "secret-value"}
 		}
 	}`)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
@@ -203,7 +203,7 @@ func TestLiteralAPIKeyTypeIsValidated(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.ocr": {"api_key": 42}
+			"lgc.captcha.deepseek_ocr": {"api_key": 42}
 		}
 	}`)
 	_, err := readConfiguration(t, arguments.Invocation{
@@ -220,7 +220,7 @@ func TestCaptchaAPIKeyEnvOverridesLiteralKey(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.ocr": {"api_key": "literal-secret"}
+			"lgc.captcha.deepseek_ocr": {"api_key": "literal-secret"}
 		}
 	}`)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
@@ -258,25 +258,25 @@ func TestMultimodalCaptchaRequiresCredential(t *testing.T) {
 func TestRoundRobinStrategyWithDistinctProviderOverrides(t *testing.T) {
 	isolateEnvironment(t)
 	cfg, err := readConfiguration(t, arguments.Invocation{
-		Command:                     arguments.CommandLogin,
-		CaptchaStrategy:             CaptchaStrategyRoundRobin,
-		CaptchaStrategySet:          true,
-		CaptchaProviders:            []string{DefaultCaptchaProviderID, MultimodalCaptchaProviderID},
-		CaptchaProvidersSet:         true,
-		CaptchaOCRBaseURL:           "https://ocr.example.test",
-		CaptchaOCRBaseURLSet:        true,
-		CaptchaOCRPurpose:           "rich_layout_recognition",
-		CaptchaOCRPurposeSet:        true,
-		CaptchaOCRAPIKeyEnv:         "LGC_OCR_KEY",
-		CaptchaOCRAPIKeyEnvSet:      true,
-		CaptchaOCRRetries:           2,
-		CaptchaOCRRetriesSet:        true,
-		CaptchaMultimodalBaseURL:    "https://llm.example.test",
-		CaptchaMultimodalBaseURLSet: true,
-		CaptchaModel:                "custom-vl",
-		CaptchaModelSet:             true,
-		CaptchaMultimodalRetries:    3,
-		CaptchaMultimodalRetriesSet: true,
+		Command:                        arguments.CommandLogin,
+		CaptchaStrategy:                CaptchaStrategyRoundRobin,
+		CaptchaStrategySet:             true,
+		CaptchaProviders:               []string{DefaultCaptchaProviderID, MultimodalCaptchaProviderID},
+		CaptchaProvidersSet:            true,
+		CaptchaDeepSeekOCRBaseURL:      "https://ocr.example.test",
+		CaptchaDeepSeekOCRBaseURLSet:   true,
+		CaptchaDeepSeekOCRPurpose:      "rich_layout_recognition",
+		CaptchaDeepSeekOCRPurposeSet:   true,
+		CaptchaDeepSeekOCRAPIKeyEnv:    "LGC_OCR_KEY",
+		CaptchaDeepSeekOCRAPIKeyEnvSet: true,
+		CaptchaDeepSeekOCRRetries:      2,
+		CaptchaDeepSeekOCRRetriesSet:   true,
+		CaptchaMultimodalBaseURL:       "https://llm.example.test",
+		CaptchaMultimodalBaseURLSet:    true,
+		CaptchaModel:                   "custom-vl",
+		CaptchaModelSet:                true,
+		CaptchaMultimodalRetries:       3,
+		CaptchaMultimodalRetriesSet:    true,
 	})
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
@@ -323,11 +323,11 @@ func TestInvalidCaptchaStrategyAndMismatchRejected(t *testing.T) {
 		t.Fatalf("unknown provider err = %v, want ErrUsage", err)
 	}
 	if _, err := readConfiguration(t, arguments.Invocation{
-		Command:              arguments.CommandLogin,
-		CaptchaProvider:      MultimodalCaptchaProviderID,
-		CaptchaProviderSet:   true,
-		CaptchaOCRBaseURL:    "https://ocr.example.test",
-		CaptchaOCRBaseURLSet: true,
+		Command:                      arguments.CommandLogin,
+		CaptchaProvider:              MultimodalCaptchaProviderID,
+		CaptchaProviderSet:           true,
+		CaptchaDeepSeekOCRBaseURL:    "https://ocr.example.test",
+		CaptchaDeepSeekOCRBaseURLSet: true,
 	}); !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("ocr flag on multimodal err = %v, want ErrUsage", err)
 	}

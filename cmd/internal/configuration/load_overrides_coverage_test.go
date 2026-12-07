@@ -39,7 +39,7 @@ func TestCoverageLoadFileErrors(t *testing.T) {
 		}
 	}
 
-	path := writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.ocr":null}}`)
+	path := writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.deepseek_ocr":null}}`)
 	file, found, err := loadFile(path, true, catalog)
 	if err != nil || !found {
 		t.Fatalf("null provider: %v, %v", found, err)
@@ -48,7 +48,7 @@ func TestCoverageLoadFileErrors(t *testing.T) {
 		t.Fatal("null provider config was not preserved as nil")
 	}
 
-	path = writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.ocr":{"purpose":"rich_layout_recognition"}}}`)
+	path = writeConfigurationFile(t, `{"plugin_config":{"lgc.captcha.deepseek_ocr":{"purpose":"rich_layout_recognition"}}}`)
 	file, _, err = loadFile(path, true, catalog)
 	if err != nil {
 		t.Fatalf("partial provider: %v", err)
@@ -66,7 +66,7 @@ func TestCoverageMergeDefaultProviderConfigs(t *testing.T) {
 	catalog := newFakeCatalog()
 	directory := &File{PluginConfig: nil}
 	mergeDefaultProviderConfigs(
-		[]byte(`{"plugin_config":{"lgc.captcha.ocr":{"purpose":"rich_layout_recognition"}}}`),
+		[]byte(`{"plugin_config":{"lgc.captcha.deepseek_ocr":{"purpose":"rich_layout_recognition"}}}`),
 		directory,
 		catalog,
 	)
@@ -75,7 +75,7 @@ func TestCoverageMergeDefaultProviderConfigs(t *testing.T) {
 	}
 	nullTarget := &File{PluginConfig: nil}
 	mergeDefaultProviderConfigs(
-		[]byte(`{"plugin_config":{"lgc.captcha.ocr":null}}`),
+		[]byte(`{"plugin_config":{"lgc.captcha.deepseek_ocr":null}}`),
 		nullTarget,
 		catalog,
 	)
@@ -87,7 +87,7 @@ func TestCoverageMergeDefaultProviderConfigs(t *testing.T) {
 	// A provider value that is valid JSON but not an object keeps its defaults.
 	kept := DefaultFile(catalog)
 	mergeDefaultProviderConfigs(
-		[]byte(`{"plugin_config":{"lgc.captcha.ocr":42}}`),
+		[]byte(`{"plugin_config":{"lgc.captcha.deepseek_ocr":42}}`),
 		&kept,
 		catalog,
 	)

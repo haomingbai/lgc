@@ -1,5 +1,5 @@
-// Package ocr provides the DeepSeek OCR API CAPTCHA solver.
-package ocr
+// Package deepseekocr provides the DeepSeek OCR API CAPTCHA solver.
+package deepseekocr
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 
 const (
 	// ProviderID is the stable configuration identifier for this provider.
-	ProviderID = "lgc.captcha.ocr"
+	ProviderID = "lgc.captcha.deepseek_ocr"
 	// APIVersion is the extension API version implemented by this provider.
 	APIVersion = 1
 

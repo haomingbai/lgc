@@ -118,44 +118,44 @@ func applyCaptchaCommonFlags(
 		invocation.CaptchaArgs = append([]string(nil), values.captchaArgs...)
 		invocation.CaptchaArgsSet = true
 	}
-	if err := applyOCRCaptchaFlags(invocation, values, set); err != nil {
+	if err := applyDeepSeekOCRCaptchaFlags(invocation, values, set); err != nil {
 		return err
 	}
 	return applyMultimodalCaptchaFlags(invocation, values, set)
 }
 
-func applyOCRCaptchaFlags(
+func applyDeepSeekOCRCaptchaFlags(
 	invocation *Invocation,
 	values *commandFlags,
 	set map[string]bool,
 ) error {
-	if set["captcha-ocr-base-url"] {
-		if strings.TrimSpace(values.captchaOCRBaseURL) == "" {
-			return usageError("--captcha-ocr-base-url requires a non-empty URL")
+	if set["captcha-deepseek-ocr-base-url"] {
+		if strings.TrimSpace(values.captchaDeepSeekOCRBaseURL) == "" {
+			return usageError("--captcha-deepseek-ocr-base-url requires a non-empty URL")
 		}
-		invocation.CaptchaOCRBaseURL = values.captchaOCRBaseURL
-		invocation.CaptchaOCRBaseURLSet = true
+		invocation.CaptchaDeepSeekOCRBaseURL = values.captchaDeepSeekOCRBaseURL
+		invocation.CaptchaDeepSeekOCRBaseURLSet = true
 	}
-	if set["captcha-ocr-purpose"] {
-		if strings.TrimSpace(values.captchaOCRPurpose) == "" {
-			return usageError("--captcha-ocr-purpose requires a non-empty purpose")
+	if set["captcha-deepseek-ocr-purpose"] {
+		if strings.TrimSpace(values.captchaDeepSeekOCRPurpose) == "" {
+			return usageError("--captcha-deepseek-ocr-purpose requires a non-empty purpose")
 		}
-		invocation.CaptchaOCRPurpose = values.captchaOCRPurpose
-		invocation.CaptchaOCRPurposeSet = true
+		invocation.CaptchaDeepSeekOCRPurpose = values.captchaDeepSeekOCRPurpose
+		invocation.CaptchaDeepSeekOCRPurposeSet = true
 	}
-	if set["captcha-ocr-api-key-env"] {
-		if !environmentNamePattern.MatchString(values.captchaOCRAPIKeyEnv) {
-			return usageError("--captcha-ocr-api-key-env requires a valid environment variable name")
+	if set["captcha-deepseek-ocr-api-key-env"] {
+		if !environmentNamePattern.MatchString(values.captchaDeepSeekOCRAPIKeyEnv) {
+			return usageError("--captcha-deepseek-ocr-api-key-env requires a valid environment variable name")
 		}
-		invocation.CaptchaOCRAPIKeyEnv = values.captchaOCRAPIKeyEnv
-		invocation.CaptchaOCRAPIKeyEnvSet = true
+		invocation.CaptchaDeepSeekOCRAPIKeyEnv = values.captchaDeepSeekOCRAPIKeyEnv
+		invocation.CaptchaDeepSeekOCRAPIKeyEnvSet = true
 	}
-	if set["captcha-ocr-retries"] {
-		if values.captchaOCRRetries < 0 {
-			return usageError("--captcha-ocr-retries must not be negative")
+	if set["captcha-deepseek-ocr-retries"] {
+		if values.captchaDeepSeekOCRRetries < 0 {
+			return usageError("--captcha-deepseek-ocr-retries must not be negative")
 		}
-		invocation.CaptchaOCRRetries = values.captchaOCRRetries
-		invocation.CaptchaOCRRetriesSet = true
+		invocation.CaptchaDeepSeekOCRRetries = values.captchaDeepSeekOCRRetries
+		invocation.CaptchaDeepSeekOCRRetriesSet = true
 	}
 	return nil
 }
