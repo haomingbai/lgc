@@ -48,7 +48,7 @@ func newFakeCatalog() *fakeCatalog {
 			DefaultCaptchaProviderID: {
 				"endpoint":              raw("https://api.deepseek.com/v1/tools/ocr"),
 				"purpose":               raw("text_recognition"),
-				"api_key_ref":           raw("env:LGC_CAPTCHA_API_KEY"),
+				"api_key":               raw(""),
 				"timeout":               raw("60s"),
 				"max_response_bytes":    raw(65536),
 				"max_answer_bytes":      raw(256),
@@ -57,7 +57,7 @@ func newFakeCatalog() *fakeCatalog {
 			MultimodalCaptchaProviderID: {
 				"endpoint":              raw("https://api.deepseek.com/chat/completions"),
 				"model":                 raw("deepseek-flash"),
-				"api_key_ref":           raw("env:LGC_CAPTCHA_API_KEY"),
+				"api_key":               raw(""),
 				"timeout":               raw("60s"),
 				"max_response_bytes":    raw(65536),
 				"max_answer_bytes":      raw(256),
@@ -84,13 +84,14 @@ func validateFakeMultimodal(providerConfig port.ProviderConfig) error {
 	if len(providerConfig) == 0 {
 		return errors.New("multimodal config is required")
 	}
-	if _, hasKey := providerConfig["api_key"]; hasKey {
+	if rawKey, hasKey := providerConfig["api_key"]; hasKey {
 		var key string
-		if err := json.Unmarshal(providerConfig["api_key"], &key); err != nil || strings.TrimSpace(key) == "" {
-			return errors.New("api_key must be a non-empty string")
+		if err := json.Unmarshal(rawKey, &key); err != nil {
+			return errors.New("api_key must be a string")
 		}
-	} else if _, hasRef := providerConfig["api_key_ref"]; !hasRef {
-		return errors.New("either api_key or api_key_ref is required")
+		if key != "" && strings.TrimSpace(key) == "" {
+			return errors.New("api_key must not be whitespace-only")
+		}
 	}
 	return nil
 }

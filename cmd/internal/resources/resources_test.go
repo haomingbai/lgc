@@ -2,7 +2,6 @@ package resources
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -381,68 +380,5 @@ func TestReadSourceExactlyOnce(t *testing.T) {
 
 	if _, err := generator.readSource(arguments.Invocation{}); err == nil {
 		t.Fatal("missing source input was accepted")
-	}
-}
-
-func TestResolveCaptchaProviderConfig(t *testing.T) {
-	t.Setenv("LGC_TEST_CAPTCHA_KEY", "resolved-secret")
-	providerConfig := port.ProviderConfig{
-		"api_key_ref": json.RawMessage(`"env:LGC_TEST_CAPTCHA_KEY"`),
-		"model":       json.RawMessage(`"model-name"`),
-	}
-	resolved, err := resolveCaptchaProviderConfig(providerConfig)
-	if err != nil {
-		t.Fatalf("resolveCaptchaProviderConfig returned error: %v", err)
-	}
-	var apiKey string
-	if err := json.Unmarshal(resolved["api_key"], &apiKey); err != nil {
-		t.Fatalf("decode resolved api_key: %v", err)
-	}
-	if apiKey != "resolved-secret" {
-		t.Fatalf("api_key = %q", apiKey)
-	}
-	if _, present := providerConfig["api_key"]; present {
-		t.Fatal("source provider configuration was mutated")
-	}
-
-	literal := port.ProviderConfig{
-		"api_key":     json.RawMessage(`"literal-secret"`),
-		"api_key_ref": json.RawMessage(`"env:LGC_TEST_CAPTCHA_KEY_MISSING"`),
-	}
-	resolved, err = resolveCaptchaProviderConfig(literal)
-	if err != nil {
-		t.Fatalf("literal api_key returned error: %v", err)
-	}
-	if err := json.Unmarshal(resolved["api_key"], &apiKey); err != nil {
-		t.Fatalf("decode literal api_key: %v", err)
-	}
-	if apiKey != "literal-secret" {
-		t.Fatalf("literal api_key = %q", apiKey)
-	}
-
-	missing := port.ProviderConfig{
-		"api_key_ref": json.RawMessage(`"env:LGC_TEST_CAPTCHA_KEY_MISSING"`),
-	}
-	_, err = resolveCaptchaProviderConfig(missing)
-	if err == nil || !errors.Is(err, domain.ErrPlugin) {
-		t.Fatalf("missing variable error = %v, want ErrPlugin", err)
-	}
-	if !strings.Contains(err.Error(), "LGC_TEST_CAPTCHA_KEY_MISSING") {
-		t.Fatalf("error does not name the missing variable: %v", err)
-	}
-
-	t.Setenv("LGC_TEST_CAPTCHA_BLANK", "   ")
-	blank := port.ProviderConfig{
-		"api_key_ref": json.RawMessage(`"env:LGC_TEST_CAPTCHA_BLANK"`),
-	}
-	if _, err := resolveCaptchaProviderConfig(blank); err == nil || !errors.Is(err, domain.ErrPlugin) {
-		t.Fatalf("blank variable error = %v, want ErrPlugin", err)
-	}
-
-	unsupported := port.ProviderConfig{
-		"api_key_ref": json.RawMessage(`"file:/tmp/key"`),
-	}
-	if _, err := resolveCaptchaProviderConfig(unsupported); err == nil {
-		t.Fatal("unsupported secret reference scheme was accepted")
 	}
 }

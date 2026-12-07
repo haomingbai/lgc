@@ -150,12 +150,12 @@ func applyOCRCaptchaFlags(
 		invocation.CaptchaOCRPurpose = values.captchaOCRPurpose
 		invocation.CaptchaOCRPurposeSet = true
 	}
-	if set["captcha-ocr-api-key-env"] {
-		if !environmentNamePattern.MatchString(values.captchaOCRAPIKeyEnv) {
-			return usageError("--captcha-ocr-api-key-env requires a valid environment variable name")
+	if set["captcha-ocr-api-key"] {
+		if strings.TrimSpace(values.captchaOCRAPIKey) == "" {
+			return usageError("--captcha-ocr-api-key requires a non-empty API key")
 		}
-		invocation.CaptchaOCRAPIKeyEnv = values.captchaOCRAPIKeyEnv
-		invocation.CaptchaOCRAPIKeyEnvSet = true
+		invocation.CaptchaOCRAPIKey = values.captchaOCRAPIKey
+		invocation.CaptchaOCRAPIKeySet = true
 	}
 	if set["captcha-ocr-retries"] {
 		if values.captchaOCRRetries < 0 {
@@ -207,19 +207,19 @@ func applyMultimodalCaptchaFlags(
 		invocation.CaptchaModel = values.captchaMultimodalModel
 		invocation.CaptchaModelSet = true
 	}
-	if set["captcha-api-key-env"] {
-		if !environmentNamePattern.MatchString(values.captchaAPIKeyEnv) {
-			return usageError("--captcha-api-key-env requires a valid environment variable name")
+	if set["captcha-api-key"] {
+		if strings.TrimSpace(values.captchaAPIKey) == "" {
+			return usageError("--captcha-api-key requires a non-empty API key")
 		}
-		invocation.CaptchaAPIKeyEnv = values.captchaAPIKeyEnv
-		invocation.CaptchaAPIKeyEnvSet = true
+		invocation.CaptchaAPIKey = values.captchaAPIKey
+		invocation.CaptchaAPIKeySet = true
 	}
-	if set["captcha-multimodal-api-key-env"] {
-		if !environmentNamePattern.MatchString(values.captchaMultimodalAPIKeyEnv) {
-			return usageError("--captcha-multimodal-api-key-env requires a valid environment variable name")
+	if set["captcha-multimodal-api-key"] {
+		if strings.TrimSpace(values.captchaMultimodalAPIKey) == "" {
+			return usageError("--captcha-multimodal-api-key requires a non-empty API key")
 		}
-		invocation.CaptchaAPIKeyEnv = values.captchaMultimodalAPIKeyEnv
-		invocation.CaptchaAPIKeyEnvSet = true
+		invocation.CaptchaMultimodalAPIKey = values.captchaMultimodalAPIKey
+		invocation.CaptchaMultimodalAPIKeySet = true
 	}
 	if set["captcha-thinking"] {
 		invocation.CaptchaThinking = values.captchaThinking

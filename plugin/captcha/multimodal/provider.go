@@ -34,7 +34,6 @@ const (
 	defaultResponsesPath    = "/responses"
 	defaultAnthropicPath    = "/v1/messages"
 	defaultModel            = "deepseek-flash"
-	defaultAPIKeyRef        = "env:LGC_CAPTCHA_API_KEY"
 	defaultTimeout          = 60 * time.Second
 	defaultTimeoutString    = "60s"
 	defaultPrompt           = `Transcribe the characters shown in this CAPTCHA image exactly. Reply with only a JSON object of the form {"answer":"<text>"} and nothing else.`
@@ -58,8 +57,7 @@ type Config struct {
 	Endpoint            string        `json:"endpoint,omitempty"`
 	API                 string        `json:"api"`
 	Model               string        `json:"model"`
-	APIKeyRef           string        `json:"api_key_ref"`
-	APIKey              string        `json:"api_key,omitempty"` // resolved transiently by cmd
+	APIKey              string        `json:"api_key"`
 	Timeout             time.Duration `json:"timeout"`
 	MaxResponseBytes    int64         `json:"max_response_bytes"`
 	MaxAnswerBytes      int           `json:"max_answer_bytes"`
@@ -100,20 +98,20 @@ func (p *Provider) Register(ctx context.Context, registrar port.Registrar) error
 	return registrar.RegisterCaptcha(p.Descriptor(), NewSolver)
 }
 
-// ValidateConfig checks the structure, value bounds, and credential syntax of
-// providerConfig without requiring secret environment variables to be populated.
+// ValidateConfig checks the structure, value bounds, and field types of
+// providerConfig without requiring api_key to be populated.
 func (*Provider) ValidateConfig(providerConfig port.ProviderConfig) error {
 	return validateConfig(providerConfig)
 }
 
-// DefaultConfig returns the default non-secret configuration for the multimodal
-// CAPTCHA solver.
+// DefaultConfig returns the default configuration for the multimodal CAPTCHA
+// solver.
 func (*Provider) DefaultConfig() port.ProviderConfig {
 	return port.ProviderConfig{
 		"base_url":              pluginutil.MarshalRaw(defaultBaseURL),
 		"api":                   pluginutil.MarshalRaw(defaultAPI),
 		"model":                 pluginutil.MarshalRaw(defaultModel),
-		"api_key_ref":           pluginutil.MarshalRaw(defaultAPIKeyRef),
+		"api_key":               pluginutil.MarshalRaw(""),
 		"timeout":               pluginutil.MarshalRaw(defaultTimeoutString),
 		"max_response_bytes":    pluginutil.MarshalRaw(defaultResponseBytes),
 		"max_answer_bytes":      pluginutil.MarshalRaw(defaultAnswerBytes),
@@ -136,11 +134,9 @@ func NewSolver(
 	if err != nil {
 		return nil, domain.Wrap(domain.ErrPlugin, operation, err)
 	}
-	key, err := resolveAPIKey(config)
-	if err != nil {
-		return nil, domain.Wrap(domain.ErrPlugin, operation, err)
+	if strings.TrimSpace(config.APIKey) == "" {
+		return nil, domain.Wrap(domain.ErrPlugin, operation, errors.New("api_key is required"))
 	}
-	config.APIKey = key
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	client := &http.Client{

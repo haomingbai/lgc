@@ -43,58 +43,6 @@ func TestCoverageCloneProviderConfig(t *testing.T) {
 	}
 }
 
-func TestCoverageResolveCaptchaProviderConfigEdges(t *testing.T) {
-	resolved, err := resolveCaptchaProviderConfig(nil)
-	if err != nil {
-		t.Fatalf("nil configuration returned error: %v", err)
-	}
-	if resolved == nil || len(resolved) != 0 {
-		t.Fatalf("nil configuration resolved to %v, want an empty map", resolved)
-	}
-
-	invalidKeyType := port.ProviderConfig{"api_key": json.RawMessage(`123`)}
-	_, err = resolveCaptchaProviderConfig(invalidKeyType)
-	if err == nil || !errors.Is(err, domain.ErrPlugin) ||
-		!strings.Contains(err.Error(), "api_key must be a string") {
-		t.Fatalf("numeric api_key error = %v", err)
-	}
-
-	blankKey := port.ProviderConfig{"api_key": json.RawMessage(`"   "`)}
-	resolved, err = resolveCaptchaProviderConfig(blankKey)
-	if err != nil {
-		t.Fatalf("blank literal api_key returned error: %v", err)
-	}
-	var blank string
-	if err := json.Unmarshal(resolved["api_key"], &blank); err != nil {
-		t.Fatalf("decode blank api_key: %v", err)
-	}
-	if strings.TrimSpace(blank) != "" {
-		t.Fatalf("blank api_key = %q", blank)
-	}
-
-	nullKey := port.ProviderConfig{"api_key": json.RawMessage(`null`)}
-	if _, err := resolveCaptchaProviderConfig(nullKey); err != nil {
-		t.Fatalf("null api_key returned error: %v", err)
-	}
-
-	invalidReferenceType := port.ProviderConfig{
-		"api_key_ref": json.RawMessage(`42`),
-	}
-	_, err = resolveCaptchaProviderConfig(invalidReferenceType)
-	if err == nil || !strings.Contains(err.Error(), "api_key_ref must be a string") {
-		t.Fatalf("numeric api_key_ref error = %v", err)
-	}
-
-	for _, reference := range []string{`"env:"`, `"env:1BAD"`, `"env:bad-name"`} {
-		config := port.ProviderConfig{"api_key_ref": json.RawMessage(reference)}
-		_, err := resolveCaptchaProviderConfig(config)
-		if err == nil || !errors.Is(err, domain.ErrPlugin) ||
-			!strings.Contains(err.Error(), "invalid environment variable name") {
-			t.Fatalf("reference %s error = %v", reference, err)
-		}
-	}
-}
-
 func TestCoverageIsBlankJSONString(t *testing.T) {
 	for _, raw := range []string{"", "   ", "null", `""`} {
 		if !isBlankJSONString(json.RawMessage(raw)) {
@@ -160,10 +108,7 @@ func TestCoverageOpenCaptchaFailures(t *testing.T) {
 	}
 }
 
-func TestCoverageOpenCaptchaResolvesSecret(t *testing.T) {
-	const variable = "LGC_COV_CAPTCHA_KEY"
-	t.Setenv(variable, "coverage-secret")
-
+func TestCoverageOpenCaptchaForwardsPlaintextAPIKey(t *testing.T) {
 	registry := NewRegistry()
 	var captured port.ProviderConfig
 	if err := registry.RegisterCaptcha(
@@ -181,8 +126,8 @@ func TestCoverageOpenCaptchaResolvesSecret(t *testing.T) {
 		configuration.Configuration{
 			PluginConfig: map[string]port.ProviderConfig{
 				"test.captcha": {
-					"api_key_ref": json.RawMessage(`"env:` + variable + `"`),
-					"model":       json.RawMessage(`"model"`),
+					"api_key": json.RawMessage(`"coverage-secret"`),
+					"model":   json.RawMessage(`"model"`),
 				},
 			},
 		},
@@ -196,10 +141,10 @@ func TestCoverageOpenCaptchaResolvesSecret(t *testing.T) {
 	}
 	var key string
 	if err := json.Unmarshal(captured["api_key"], &key); err != nil {
-		t.Fatalf("decode injected api_key: %v", err)
+		t.Fatalf("decode api_key: %v", err)
 	}
 	if key != "coverage-secret" {
-		t.Fatalf("injected api_key = %q", key)
+		t.Fatalf("api_key = %q", key)
 	}
 
 	var nilConfig port.ProviderConfig = nil

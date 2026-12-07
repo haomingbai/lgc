@@ -213,13 +213,15 @@ func TestCoverageGenerateSubmitFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("secret resolution failure", func(t *testing.T) {
+	t.Run("captcha open failure", func(t *testing.T) {
 		registry := NewRegistry()
 		store := &cmdCovStore{envelope: cmdCovSessionEnvelope(t), found: true}
 		cmdCovRegisterStore(t, registry, "test.store", store)
 		if err := registry.RegisterCaptcha(
 			cmdCovDescriptor("test.captcha", port.ProviderCaptcha),
-			cmdCovCaptchaFactory,
+			func(context.Context, port.ProviderConfig) (port.CaptchaSolver, error) {
+				return nil, errors.New("api_key is required")
+			},
 		); err != nil {
 			t.Fatalf("register CAPTCHA: %v", err)
 		}
@@ -234,7 +236,7 @@ func TestCoverageGenerateSubmitFailures(t *testing.T) {
 					Captcha:      "test.captcha",
 				},
 				map[string]port.ProviderConfig{
-					"test.captcha": {"api_key": json.RawMessage(`7`)},
+					"test.captcha": {"api_key": json.RawMessage(`""`)},
 				},
 			),
 		)

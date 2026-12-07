@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -24,8 +23,6 @@ import (
 
 // maxSourceBytes bounds non-interactive source input read from standard input.
 const maxSourceBytes = 16 << 20
-
-var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // NewBundledRegistry creates a registry containing the providers distributed
 // with this build. Provider registration is explicit; importing a plugin
@@ -57,84 +54,6 @@ func cloneProviderConfig(source port.ProviderConfig) port.ProviderConfig {
 		cloned[key] = append(json.RawMessage(nil), value...)
 	}
 	return cloned
-}
-
-// resolveCaptchaProviderConfig resolves the selected provider's secret
-// references and injects the transient api_key field. A literal api_key
-// supplied in the configuration file is used as-is and takes precedence over
-// api_key_ref. The secret never leaves this in-memory provider configuration.
-func resolveCaptchaProviderConfig(source port.ProviderConfig) (port.ProviderConfig, error) {
-	resolved := cloneProviderConfig(source)
-	if resolved == nil {
-		resolved = make(port.ProviderConfig)
-	}
-	hasLiteral, err := hasLiteralAPIKey(resolved)
-	if err != nil {
-		return nil, err
-	}
-	if hasLiteral {
-		return resolved, nil
-	}
-
-	rawReference, present := resolved["api_key_ref"]
-	if !present || len(rawReference) == 0 || strings.TrimSpace(string(rawReference)) == "null" {
-		return resolved, nil
-	}
-
-	var reference string
-	if err := json.Unmarshal(rawReference, &reference); err != nil {
-		return nil, pluginError(
-			"resolve CAPTCHA secret",
-			errors.New("api_key_ref must be a string"),
-		)
-	}
-	name, ok := strings.CutPrefix(reference, "env:")
-	if !ok {
-		return nil, pluginError(
-			"resolve CAPTCHA secret",
-			errors.New("only env:NAME secret references are supported"),
-		)
-	}
-	if !environmentNamePattern.MatchString(name) {
-		return nil, pluginError(
-			"resolve CAPTCHA secret",
-			errors.New("api_key_ref contains an invalid environment variable name"),
-		)
-	}
-	value, present := os.LookupEnv(name)
-	if !present {
-		return nil, pluginError(
-			"resolve CAPTCHA secret",
-			fmt.Errorf("environment variable %s is not set", name),
-		)
-	}
-	if strings.TrimSpace(value) == "" {
-		return nil, pluginError(
-			"resolve CAPTCHA secret",
-			fmt.Errorf("environment variable %s is empty", name),
-		)
-	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return nil, pluginError("resolve CAPTCHA secret", err)
-	}
-	resolved["api_key"] = encoded
-	return resolved, nil
-}
-
-func hasLiteralAPIKey(resolved port.ProviderConfig) (bool, error) {
-	rawKey, present := resolved["api_key"]
-	if !present || len(rawKey) == 0 || strings.TrimSpace(string(rawKey)) == "null" {
-		return false, nil
-	}
-	var key string
-	if err := json.Unmarshal(rawKey, &key); err != nil {
-		return false, pluginError(
-			"resolve CAPTCHA secret",
-			errors.New("api_key must be a string"),
-		)
-	}
-	return strings.TrimSpace(key) != "", nil
 }
 
 type roundRobinCaptchaSolver struct {
@@ -204,9 +123,9 @@ func (g *Generator) openCaptcha(
 			fmt.Errorf("unknown provider %q", providerID),
 		)
 	}
-	providerConfig, err := resolveCaptchaProviderConfig(cfg.PluginConfig[providerID])
-	if err != nil {
-		return nil, err
+	providerConfig := cloneProviderConfig(cfg.PluginConfig[providerID])
+	if providerConfig == nil {
+		providerConfig = make(port.ProviderConfig)
 	}
 	solver, err := factory(ctx, providerConfig)
 	if err != nil {

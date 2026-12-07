@@ -52,12 +52,12 @@ func TestCoverageOCRAndMultimodalFlags(t *testing.T) {
 		"--captcha-ocr-base-url", "https://api.deepseek.com",
 		"--captcha-ocr-api", "deepseek",
 		"--captcha-ocr-purpose", "rich_layout_recognition",
-		"--captcha-ocr-api-key-env", "OCR_KEY",
+		"--captcha-ocr-api-key", "sk-ocr-key",
 		"--captcha-ocr-retries", "2",
 		"--captcha-multimodal-base-url", "https://api.deepseek.com",
 		"--captcha-multimodal-api", "responses",
 		"--captcha-multimodal-model", "deepseek-flash",
-		"--captcha-multimodal-api-key-env", "MM_KEY",
+		"--captcha-multimodal-api-key", "sk-mm-key",
 		"--captcha-multimodal-thinking",
 		"--captcha-multimodal-retries", "4",
 	})
@@ -73,8 +73,8 @@ func TestCoverageOCRAndMultimodalFlags(t *testing.T) {
 	if !inv.CaptchaOCRPurposeSet || inv.CaptchaOCRPurpose != "rich_layout_recognition" {
 		t.Fatalf("OCRPurpose = %q (%v)", inv.CaptchaOCRPurpose, inv.CaptchaOCRPurposeSet)
 	}
-	if !inv.CaptchaOCRAPIKeyEnvSet || inv.CaptchaOCRAPIKeyEnv != "OCR_KEY" {
-		t.Fatalf("OCRAPIKeyEnv = %q (%v)", inv.CaptchaOCRAPIKeyEnv, inv.CaptchaOCRAPIKeyEnvSet)
+	if !inv.CaptchaOCRAPIKeySet || inv.CaptchaOCRAPIKey != "sk-ocr-key" {
+		t.Fatalf("OCRAPIKey = %q (%v)", inv.CaptchaOCRAPIKey, inv.CaptchaOCRAPIKeySet)
 	}
 	if !inv.CaptchaOCRRetriesSet || inv.CaptchaOCRRetries != 2 {
 		t.Fatalf("OCRRetries = %d (%v)", inv.CaptchaOCRRetries, inv.CaptchaOCRRetriesSet)
@@ -88,8 +88,8 @@ func TestCoverageOCRAndMultimodalFlags(t *testing.T) {
 	if !inv.CaptchaModelSet || inv.CaptchaModel != "deepseek-flash" {
 		t.Fatalf("CaptchaModel = %q (%v)", inv.CaptchaModel, inv.CaptchaModelSet)
 	}
-	if !inv.CaptchaAPIKeyEnvSet || inv.CaptchaAPIKeyEnv != "MM_KEY" {
-		t.Fatalf("CaptchaAPIKeyEnv = %q (%v)", inv.CaptchaAPIKeyEnv, inv.CaptchaAPIKeyEnvSet)
+	if !inv.CaptchaMultimodalAPIKeySet || inv.CaptchaMultimodalAPIKey != "sk-mm-key" {
+		t.Fatalf("CaptchaMultimodalAPIKey = %q (%v)", inv.CaptchaMultimodalAPIKey, inv.CaptchaMultimodalAPIKeySet)
 	}
 	if !inv.CaptchaThinkingSet || !inv.CaptchaThinking {
 		t.Fatalf("CaptchaThinking = %v (%v)", inv.CaptchaThinking, inv.CaptchaThinkingSet)
@@ -102,12 +102,12 @@ func TestCoverageOCRAndMultimodalFlags(t *testing.T) {
 		{"config", "show", "--captcha-ocr-base-url", "  "},
 		{"config", "show", "--captcha-ocr-api", "  "},
 		{"config", "show", "--captcha-ocr-purpose", "  "},
-		{"config", "show", "--captcha-ocr-api-key-env", "1BAD"},
+		{"config", "show", "--captcha-ocr-api-key", "  "},
 		{"config", "show", "--captcha-ocr-retries", "-1"},
 		{"config", "show", "--captcha-multimodal-base-url", "  "},
 		{"config", "show", "--captcha-multimodal-api", "  "},
 		{"config", "show", "--captcha-multimodal-model", "  "},
-		{"config", "show", "--captcha-multimodal-api-key-env", "1BAD"},
+		{"config", "show", "--captcha-multimodal-api-key", "  "},
 		{"config", "show", "--captcha-multimodal-retries", "-1"},
 	}
 	for _, args := range invalidCases {

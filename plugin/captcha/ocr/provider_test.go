@@ -60,7 +60,7 @@ func baseConfig(endpoint string) map[string]any {
 	return map[string]any{
 		"endpoint":              endpoint,
 		"purpose":               "text_recognition",
-		"api_key_ref":           "env:LGC_TEST_API_KEY",
+		"api_key":               "test-secret",
 		"timeout":               "5s",
 		"max_response_bytes":    1 << 16,
 		"max_answer_bytes":      64,
@@ -122,7 +122,6 @@ func TestProviderDescriptorRegisterAndDefaults(t *testing.T) {
 }
 
 func TestSolveSendsMultipartOCRRequest(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	var (
 		mu          sync.Mutex
 		auth        string
@@ -189,7 +188,6 @@ func TestSolveSendsMultipartOCRRequest(t *testing.T) {
 }
 
 func TestSolveWithBaseURLAndTruncatedFinishReason(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	var gotPath string
 	finishReason := "stop"
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -200,9 +198,9 @@ func TestSolveWithBaseURLAndTruncatedFinishReason(t *testing.T) {
 	defer server.Close()
 
 	cfg := map[string]any{
-		"base_url":    server.URL + "/",
-		"api_key_ref": "env:LGC_TEST_API_KEY",
-		"timeout":     "5s",
+		"base_url": server.URL + "/",
+		"api_key":  "test-secret",
+		"timeout":  "5s",
 	}
 	solver := newSolver(t, cfg)
 	ans, err := solver.Solve(context.Background(), challenge())
@@ -220,7 +218,6 @@ func TestSolveWithBaseURLAndTruncatedFinishReason(t *testing.T) {
 }
 
 func TestSolveRetriesTransientStatus(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	attempts := 0
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		attempts++
@@ -244,8 +241,6 @@ func TestSolveRetriesTransientStatus(t *testing.T) {
 }
 
 func TestSolveErrors(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
-
 	t.Run("non-retryable status", func(t *testing.T) {
 		attempts := 0
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
@@ -381,7 +376,6 @@ func TestConfigValidationAndOpenErrors(t *testing.T) {
 
 	t.Run("literal api_key", func(t *testing.T) {
 		cfg := baseConfig("https://api.deepseek.com/v1/tools/ocr")
-		delete(cfg, "api_key_ref")
 		cfg["api_key"] = "literal-secret"
 		if err := provider.ValidateConfig(testConfig(t, cfg)); err != nil {
 			t.Fatalf("ValidateConfig = %v", err)
@@ -419,9 +413,8 @@ func TestConfigValidationAndOpenErrors(t *testing.T) {
 		{"oversized max_answer_bytes", func(m map[string]any) { m["max_answer_bytes"] = maxAnswerBytesLimit + 1 }},
 		{"negative max_transport_retries", func(m map[string]any) { m["max_transport_retries"] = -1 }},
 		{"oversized max_transport_retries", func(m map[string]any) { m["max_transport_retries"] = maxTransportRetriesCap + 1 }},
-		{"empty api_key", func(m map[string]any) { m["api_key"] = "  " }},
-		{"bad api_key_ref", func(m map[string]any) { m["api_key_ref"] = "file:/tmp/k" }},
-		{"missing credentials", func(m map[string]any) { delete(m, "api_key_ref") }},
+		{"whitespace api_key", func(m map[string]any) { m["api_key"] = "  " }},
+		{"removed api_key_ref rejected", func(m map[string]any) { m["api_key_ref"] = "env:LGC_TEST_API_KEY" }},
 	}
 
 	for _, tc := range invalidConfigs {
@@ -435,7 +428,6 @@ func TestConfigValidationAndOpenErrors(t *testing.T) {
 	}
 
 	t.Run("missing timeout in NewSolver vs ValidateConfig", func(t *testing.T) {
-		t.Setenv("LGC_TEST_API_KEY", "secret")
 		cfg := baseConfig("https://api.deepseek.com/v1/tools/ocr")
 		delete(cfg, "timeout")
 		if err := provider.ValidateConfig(testConfig(t, cfg)); err != nil {
@@ -446,17 +438,19 @@ func TestConfigValidationAndOpenErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("env var resolution errors", func(t *testing.T) {
+	t.Run("missing or empty api_key fails NewSolver", func(t *testing.T) {
 		cfg := baseConfig("https://api.deepseek.com/v1/tools/ocr")
-		cfg["api_key_ref"] = "env:LGC_MISSING_OCR_KEY"
+		delete(cfg, "api_key")
+		if err := provider.ValidateConfig(testConfig(t, cfg)); err != nil {
+			t.Fatalf("ValidateConfig without api_key = %v", err)
+		}
 		if _, err := NewSolver(context.Background(), testConfig(t, cfg)); !errors.Is(err, domain.ErrPlugin) {
-			t.Fatalf("missing env var = %v", err)
+			t.Fatalf("missing api_key = %v, want ErrPlugin", err)
 		}
 
-		t.Setenv("LGC_EMPTY_OCR_KEY", "  ")
-		cfg["api_key_ref"] = "env:LGC_EMPTY_OCR_KEY"
+		cfg["api_key"] = "  "
 		if _, err := NewSolver(context.Background(), testConfig(t, cfg)); !errors.Is(err, domain.ErrPlugin) {
-			t.Fatalf("empty env var = %v", err)
+			t.Fatalf("whitespace api_key = %v, want ErrPlugin", err)
 		}
 	})
 }

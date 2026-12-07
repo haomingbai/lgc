@@ -16,7 +16,6 @@ func TestCLIEndToEnd(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", configDirectory)
 	t.Setenv("XDG_STATE_HOME", stateDirectory)
 	t.Setenv("HOME", homeDirectory)
-	t.Setenv("LGC_TEST_API_KEY", "test-key")
 	t.Setenv("LGC_PASSWORD", "secret")
 
 	configPath := filepath.Join(configDirectory, "lgc", "config.json")
@@ -141,7 +140,6 @@ func TestCLISubmitWaitContracts(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", configDirectory)
 	t.Setenv("XDG_STATE_HOME", stateDirectory)
 	t.Setenv("HOME", homeDirectory)
-	t.Setenv("LGC_TEST_API_KEY", "test-key")
 	t.Setenv("LGC_PASSWORD", "secret")
 
 	configPath := filepath.Join(configDirectory, "lgc", "config.json")
@@ -278,7 +276,6 @@ func TestCLICaptchaRetryConfigWiring(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", configDirectory)
 	t.Setenv("XDG_STATE_HOME", stateDirectory)
 	t.Setenv("HOME", homeDirectory)
-	t.Setenv("LGC_TEST_API_KEY", "test-key")
 	t.Setenv("LGC_PASSWORD", "secret")
 
 	configPath := filepath.Join(configDirectory, "lgc", "config.json")
@@ -328,7 +325,6 @@ func TestCLICaptchaRetriesZeroOnLoginAndSubmit(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", configDirectory)
 	t.Setenv("XDG_STATE_HOME", stateDirectory)
 	t.Setenv("HOME", homeDirectory)
-	t.Setenv("LGC_TEST_API_KEY", "test-key")
 	t.Setenv("LGC_PASSWORD", "secret")
 
 	configPath := filepath.Join(configDirectory, "lgc", "config.json")

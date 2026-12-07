@@ -100,30 +100,30 @@ func TestCoverageApplyOverridesAllFields(t *testing.T) {
 	file := DefaultFile(newFakeCatalog())
 	file.PluginConfig[MultimodalCaptchaProviderID]["api_key"] = json.RawMessage(`"literal"`)
 	invocation := arguments.Invocation{
-		ProfileSet:          true,
-		Profile:             "profile",
-		RequestTimeoutSet:   true,
-		RequestTimeout:      time.Second,
-		JudgeTimeoutSet:     true,
-		JudgeTimeout:        2 * time.Second,
-		PollIntervalSet:     true,
-		PollInterval:        3 * time.Second,
-		AccountSet:          true,
-		Account:             "account",
-		LanguageSet:         true,
-		Language:            "C++20",
-		CaptchaRetriesSet:   true,
-		CaptchaRetries:      4,
-		CaptchaProviderSet:  true,
-		CaptchaProvider:     MultimodalCaptchaProviderID,
-		CaptchaEndpointSet:  true,
-		CaptchaEndpoint:     "https://example.test/chat",
-		CaptchaModelSet:     true,
-		CaptchaModel:        "model",
-		CaptchaAPIKeyEnvSet: true,
-		CaptchaAPIKeyEnv:    "KEY",
-		CaptchaThinkingSet:  true,
-		CaptchaThinking:     true,
+		ProfileSet:         true,
+		Profile:            "profile",
+		RequestTimeoutSet:  true,
+		RequestTimeout:     time.Second,
+		JudgeTimeoutSet:    true,
+		JudgeTimeout:       2 * time.Second,
+		PollIntervalSet:    true,
+		PollInterval:       3 * time.Second,
+		AccountSet:         true,
+		Account:            "account",
+		LanguageSet:        true,
+		Language:           "C++20",
+		CaptchaRetriesSet:  true,
+		CaptchaRetries:     4,
+		CaptchaProviderSet: true,
+		CaptchaProvider:    MultimodalCaptchaProviderID,
+		CaptchaEndpointSet: true,
+		CaptchaEndpoint:    "https://example.test/chat",
+		CaptchaModelSet:    true,
+		CaptchaModel:       "model",
+		CaptchaAPIKeySet:   true,
+		CaptchaAPIKey:      "sk-override-key",
+		CaptchaThinkingSet: true,
+		CaptchaThinking:    true,
 	}
 	if err := applyOverrides(&file, invocation); err != nil {
 		t.Fatalf("applyOverrides: %v", err)
@@ -135,11 +135,8 @@ func TestCoverageApplyOverridesAllFields(t *testing.T) {
 		t.Fatalf("file = %+v", file)
 	}
 	providerConfig := file.PluginConfig[MultimodalCaptchaProviderID]
-	if _, present := providerConfig["api_key"]; present {
-		t.Fatal("--captcha-api-key-env did not delete the literal key")
-	}
-	if string(providerConfig["api_key_ref"]) != `"env:KEY"` {
-		t.Fatalf("api_key_ref = %s", providerConfig["api_key_ref"])
+	if string(providerConfig["api_key"]) != `"sk-override-key"` {
+		t.Fatalf("api_key = %s", providerConfig["api_key"])
 	}
 	var disableThinking bool
 	if err := json.Unmarshal(providerConfig["disable_thinking"], &disableThinking); err != nil || disableThinking {

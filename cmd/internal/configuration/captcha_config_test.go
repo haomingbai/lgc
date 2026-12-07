@@ -13,11 +13,11 @@ import (
 func TestCaptchaOverridesMergeIntoSelectedProvider(t *testing.T) {
 	isolateEnvironment(t)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
-		Command:             arguments.CommandLogin,
-		CaptchaEndpoint:     "https://example.test/v1/tools/ocr",
-		CaptchaEndpointSet:  true,
-		CaptchaAPIKeyEnv:    "LGC_CUSTOM_OCR_KEY",
-		CaptchaAPIKeyEnvSet: true,
+		Command:            arguments.CommandLogin,
+		CaptchaEndpoint:    "https://example.test/v1/tools/ocr",
+		CaptchaEndpointSet: true,
+		CaptchaAPIKey:      "sk-custom-ocr-key",
+		CaptchaAPIKeySet:   true,
 	})
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
@@ -29,8 +29,8 @@ func TestCaptchaOverridesMergeIntoSelectedProvider(t *testing.T) {
 	if endpoint := decodeStringValue(t, providerConfig, "endpoint"); endpoint != "https://example.test/v1/tools/ocr" {
 		t.Fatalf("endpoint = %q", endpoint)
 	}
-	if reference := decodeStringValue(t, providerConfig, "api_key_ref"); reference != "env:LGC_CUSTOM_OCR_KEY" {
-		t.Fatalf("api_key_ref = %q", reference)
+	if key := decodeStringValue(t, providerConfig, "api_key"); key != "sk-custom-ocr-key" {
+		t.Fatalf("api_key = %q", key)
 	}
 	if purpose := decodeStringValue(t, providerConfig, "purpose"); purpose != "text_recognition" {
 		t.Fatalf("purpose = %q", purpose)
@@ -78,8 +78,8 @@ func TestMultimodalCaptchaOverridesMergeIntoSelectedProvider(t *testing.T) {
 		t.Fatalf("max_output_tokens = %d, want %d", outputTokens, thinkingOutputTokens)
 	}
 	// Unspecified fields keep their defaults.
-	if reference := decodeStringValue(t, providerConfig, "api_key_ref"); reference == "" {
-		t.Fatal("default api_key_ref was lost")
+	if _, present := providerConfig["api_key"]; !present {
+		t.Fatal("default api_key field was lost")
 	}
 }
 
@@ -216,39 +216,37 @@ func TestLiteralAPIKeyTypeIsValidated(t *testing.T) {
 	}
 }
 
-func TestCaptchaAPIKeyEnvOverridesLiteralKey(t *testing.T) {
+func TestCaptchaAPIKeyOverridesFileKey(t *testing.T) {
 	isolateEnvironment(t)
 	path := writeConfigurationFile(t, `{
 		"plugin_config": {
-			"lgc.captcha.ocr": {"api_key": "literal-secret"}
+			"lgc.captcha.ocr": {"api_key": "file-secret"}
 		}
 	}`)
 	configurationValue, err := readConfiguration(t, arguments.Invocation{
-		Command:             arguments.CommandLogin,
-		ConfigPath:          path,
-		ConfigPathSet:       true,
-		CaptchaAPIKeyEnv:    "LGC_OVERRIDE_KEY",
-		CaptchaAPIKeyEnvSet: true,
+		Command:          arguments.CommandLogin,
+		ConfigPath:       path,
+		ConfigPathSet:    true,
+		CaptchaAPIKey:    "cli-override-secret",
+		CaptchaAPIKeySet: true,
 	})
 	if err != nil {
 		t.Fatalf("Read returned error: %v", err)
 	}
 	providerConfig := configurationValue.PluginConfig[DefaultCaptchaProviderID]
-	if _, present := providerConfig["api_key"]; present {
-		t.Fatal("--captcha-api-key-env should supersede a literal api_key")
-	}
-	if reference := decodeStringValue(t, providerConfig, "api_key_ref"); reference != "env:LGC_OVERRIDE_KEY" {
-		t.Fatalf("api_key_ref = %q", reference)
+	if key := decodeStringValue(t, providerConfig, "api_key"); key != "cli-override-secret" {
+		t.Fatalf("api_key = %q, want cli-override-secret", key)
 	}
 }
 
-func TestMultimodalCaptchaRequiresCredential(t *testing.T) {
+func TestMultimodalCaptchaRejectsWhitespaceAPIKey(t *testing.T) {
 	isolateEnvironment(t)
 	catalog := newFakeCatalog()
 	file := DefaultFile(catalog)
 	file.PluginConfig[DefaultCaptchaProviderID] = port.ProviderConfig{
 		"endpoint": json.RawMessage(`"https://example.test/chat/completions"`),
 		"model":    json.RawMessage(`"model-name"`),
+		"api_key":  json.RawMessage(`"   "`),
 	}
 	if err := validateFile(file, catalog); err == nil || !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("error = %v, want ErrUsage", err)
@@ -269,14 +267,16 @@ func TestRoundRobinStrategyWithDistinctProviderOverrides(t *testing.T) {
 		CaptchaOCRAPISet:            true,
 		CaptchaOCRPurpose:           "rich_layout_recognition",
 		CaptchaOCRPurposeSet:        true,
-		CaptchaOCRAPIKeyEnv:         "LGC_OCR_KEY",
-		CaptchaOCRAPIKeyEnvSet:      true,
+		CaptchaOCRAPIKey:            "sk-ocr-key",
+		CaptchaOCRAPIKeySet:         true,
 		CaptchaOCRRetries:           2,
 		CaptchaOCRRetriesSet:        true,
 		CaptchaMultimodalBaseURL:    "https://llm.example.test",
 		CaptchaMultimodalBaseURLSet: true,
 		CaptchaModel:                "custom-vl",
 		CaptchaModelSet:             true,
+		CaptchaMultimodalAPIKey:     "sk-mm-key",
+		CaptchaMultimodalAPIKeySet:  true,
 		CaptchaMultimodalRetries:    3,
 		CaptchaMultimodalRetriesSet: true,
 	})
@@ -296,8 +296,8 @@ func TestRoundRobinStrategyWithDistinctProviderOverrides(t *testing.T) {
 	if got := decodeStringValue(t, ocrCfg, "purpose"); got != "rich_layout_recognition" {
 		t.Fatalf("ocr purpose = %q", got)
 	}
-	if got := decodeStringValue(t, ocrCfg, "api_key_ref"); got != "env:LGC_OCR_KEY" {
-		t.Fatalf("ocr api_key_ref = %q", got)
+	if got := decodeStringValue(t, ocrCfg, "api_key"); got != "sk-ocr-key" {
+		t.Fatalf("ocr api_key = %q", got)
 	}
 	mmCfg := cfg.PluginConfig[MultimodalCaptchaProviderID]
 	if got := decodeStringValue(t, mmCfg, "base_url"); got != "https://llm.example.test" {
@@ -305,6 +305,9 @@ func TestRoundRobinStrategyWithDistinctProviderOverrides(t *testing.T) {
 	}
 	if got := decodeStringValue(t, mmCfg, "model"); got != "custom-vl" {
 		t.Fatalf("multimodal model = %q", got)
+	}
+	if got := decodeStringValue(t, mmCfg, "api_key"); got != "sk-mm-key" {
+		t.Fatalf("multimodal api_key = %q", got)
 	}
 }
 

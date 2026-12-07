@@ -5,22 +5,17 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"os"
-	"regexp"
 	"strings"
 
 	"github.com/haomingbai/lgc/lib/port"
 	"github.com/haomingbai/lgc/plugin/internal/pluginutil"
 )
 
-var secretReferencePattern = regexp.MustCompile(`^env:[A-Za-z_][A-Za-z0-9_]*$`)
-
 type configWire struct {
 	BaseURL             string               `json:"base_url"`
 	Endpoint            string               `json:"endpoint"`
 	API                 string               `json:"api"`
 	Model               string               `json:"model"`
-	APIKeyRef           *string              `json:"api_key_ref"`
 	APIKey              *string              `json:"api_key"`
 	Timeout             *pluginutil.Duration `json:"timeout"`
 	MaxResponseBytes    *int64               `json:"max_response_bytes"`
@@ -30,32 +25,6 @@ type configWire struct {
 	DisableThinking     *bool                `json:"disable_thinking"`
 	JSONResponse        *bool                `json:"json_response"`
 	Prompt              string               `json:"prompt"`
-}
-
-func resolveAPIKey(config Config) (string, error) {
-	if strings.TrimSpace(config.APIKey) != "" {
-		return config.APIKey, nil
-	}
-	reference := strings.TrimSpace(config.APIKeyRef)
-	if reference == "" {
-		return "", errors.New("api_key_ref is required when api_key is not provided")
-	}
-	const scheme = "env:"
-	if !strings.HasPrefix(reference, scheme) {
-		return "", errors.New("api_key_ref must use the env:NAME form")
-	}
-	name := strings.TrimPrefix(reference, scheme)
-	if name == "" || strings.ContainsAny(name, "=\x00 \t\r\n") {
-		return "", errors.New("api_key_ref must name a valid environment variable")
-	}
-	value, present := os.LookupEnv(name)
-	if !present {
-		return "", fmt.Errorf("environment variable %s is not set", name)
-	}
-	if strings.TrimSpace(value) == "" {
-		return "", fmt.Errorf("environment variable %s is empty", name)
-	}
-	return value, nil
 }
 
 func decodeConfig(providerConfig port.ProviderConfig) (Config, error) {
@@ -68,7 +37,7 @@ func validateConfig(providerConfig port.ProviderConfig) error {
 	if err != nil {
 		return err
 	}
-	return validateCredentials(wire.APIKey, wire.APIKeyRef)
+	return validateAPIKey(wire.APIKey)
 }
 
 func decodeConfigDocument(
@@ -93,9 +62,6 @@ func decodeConfigDocument(
 		DisableThinking: true,
 		JSONResponse:    true,
 		Prompt:          wire.Prompt,
-	}
-	if wire.APIKeyRef != nil {
-		config.APIKeyRef = *wire.APIKeyRef
 	}
 	if wire.APIKey != nil {
 		config.APIKey = *wire.APIKey
@@ -227,15 +193,9 @@ func validateIntBound(value *int, defaultValue, limit int, field string) (int, e
 	return *value, nil
 }
 
-func validateCredentials(apiKey, apiKeyRef *string) error {
-	if apiKey != nil && strings.TrimSpace(*apiKey) == "" {
-		return errors.New("api_key must not be empty")
-	}
-	if apiKeyRef != nil && !secretReferencePattern.MatchString(*apiKeyRef) {
-		return errors.New("api_key_ref must be a secret reference of the form env:NAME")
-	}
-	if apiKey == nil && apiKeyRef == nil {
-		return errors.New("either api_key or api_key_ref is required")
+func validateAPIKey(apiKey *string) error {
+	if apiKey != nil && *apiKey != "" && strings.TrimSpace(*apiKey) == "" {
+		return errors.New("api_key must not be whitespace-only")
 	}
 	return nil
 }

@@ -28,9 +28,8 @@ func TestCoverageCommonFlagValueValidation(t *testing.T) {
 		{"empty captcha endpoint", []string{"login", "--captcha-endpoint", ""}, "non-empty URL"},
 		{"empty captcha model", []string{"login", "--captcha-model", ""}, "non-empty model name"},
 		{"blank captcha model", []string{"login", "--captcha-model", "  "}, "non-empty model name"},
-		{"caption api key env with digit", []string{"login", "--captcha-api-key-env", "1INVALID"}, "valid environment variable name"},
-		{"caption api key env with hyphen", []string{"login", "--captcha-api-key-env", "BAD-NAME"}, "valid environment variable name"},
-		{"caption api key env whitespace", []string{"login", "--captcha-api-key-env", "BAD NAME"}, "valid environment variable name"},
+		{"empty captcha api key", []string{"login", "--captcha-api-key", ""}, "non-empty API key"},
+		{"blank captcha api key", []string{"login", "--captcha-api-key", "   "}, "non-empty API key"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -53,7 +52,7 @@ func TestCoverageCommonFlagsAccepted(t *testing.T) {
 		"--captcha-arg", "{image}",
 		"--captcha-endpoint", "https://example.test/chat",
 		"--captcha-model", "model-x",
-		"--captcha-api-key-env", "LGC_KEY",
+		"--captcha-api-key", "sk-test-key",
 		"--captcha-thinking",
 	)
 
@@ -88,8 +87,8 @@ func TestCoverageCommonFlagsAccepted(t *testing.T) {
 	if !invocation.CaptchaModelSet || invocation.CaptchaModel != "model-x" {
 		t.Fatalf("captcha model = %q set=%v", invocation.CaptchaModel, invocation.CaptchaModelSet)
 	}
-	if !invocation.CaptchaAPIKeyEnvSet || invocation.CaptchaAPIKeyEnv != "LGC_KEY" {
-		t.Fatalf("captcha api key env = %q set=%v", invocation.CaptchaAPIKeyEnv, invocation.CaptchaAPIKeyEnvSet)
+	if !invocation.CaptchaAPIKeySet || invocation.CaptchaAPIKey != "sk-test-key" {
+		t.Fatalf("captcha api key = %q set=%v", invocation.CaptchaAPIKey, invocation.CaptchaAPIKeySet)
 	}
 	if !invocation.CaptchaThinkingSet || !invocation.CaptchaThinking {
 		t.Fatalf("captcha thinking = %v set=%v", invocation.CaptchaThinking, invocation.CaptchaThinkingSet)

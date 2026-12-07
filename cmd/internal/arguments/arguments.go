@@ -98,8 +98,8 @@ type Invocation struct {
 	CaptchaEndpointSet          bool
 	CaptchaModel                string
 	CaptchaModelSet             bool
-	CaptchaAPIKeyEnv            string
-	CaptchaAPIKeyEnvSet         bool
+	CaptchaAPIKey               string
+	CaptchaAPIKeySet            bool
 	CaptchaThinking             bool
 	CaptchaThinkingSet          bool
 	CaptchaOCRBaseURL           string
@@ -108,14 +108,16 @@ type Invocation struct {
 	CaptchaOCRAPISet            bool
 	CaptchaOCRPurpose           string
 	CaptchaOCRPurposeSet        bool
-	CaptchaOCRAPIKeyEnv         string
-	CaptchaOCRAPIKeyEnvSet      bool
+	CaptchaOCRAPIKey            string
+	CaptchaOCRAPIKeySet         bool
 	CaptchaOCRRetries           int
 	CaptchaOCRRetriesSet        bool
 	CaptchaMultimodalBaseURL    string
 	CaptchaMultimodalBaseURLSet bool
 	CaptchaMultimodalAPI        string
 	CaptchaMultimodalAPISet     bool
+	CaptchaMultimodalAPIKey     string
+	CaptchaMultimodalAPIKeySet  bool
 	CaptchaMultimodalRetries    int
 	CaptchaMultimodalRetriesSet bool
 

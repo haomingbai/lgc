@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -127,18 +126,7 @@ func TestCoverageProviderValidateAndDefaultConfig(t *testing.T) {
 		t.Fatal("DefaultConfig() returned nil")
 	}
 
-	const envName = "LGC_CAPTCHA_API_KEY"
-	previous, present := os.LookupEnv(envName)
-	_ = os.Unsetenv(envName)
-	t.Cleanup(func() {
-		if present {
-			_ = os.Setenv(envName, previous)
-			return
-		}
-		_ = os.Unsetenv(envName)
-	})
-
-	// DefaultConfig must validate cleanly even when the referenced secret env var is unset.
+	// DefaultConfig must validate cleanly even before api_key is populated.
 	if err := provider.ValidateConfig(defaults); err != nil {
 		t.Fatalf("ValidateConfig(DefaultConfig()): %v", err)
 	}
@@ -150,7 +138,7 @@ func TestCoverageProviderValidateAndDefaultConfig(t *testing.T) {
 	if decoded.Endpoint != defaultBaseURL+defaultChatPath ||
 		decoded.BaseURL != defaultBaseURL ||
 		decoded.Model != defaultModel ||
-		decoded.APIKeyRef != defaultAPIKeyRef ||
+		decoded.APIKey != "" ||
 		decoded.Timeout != defaultTimeout ||
 		decoded.MaxResponseBytes != defaultResponseBytes ||
 		decoded.MaxAnswerBytes != defaultAnswerBytes ||
@@ -160,13 +148,19 @@ func TestCoverageProviderValidateAndDefaultConfig(t *testing.T) {
 		t.Fatalf("decoded defaults = %+v", decoded)
 	}
 
-	// ValidateConfig allows omitted timeout and literal api_key.
+	// ValidateConfig allows omitted timeout, omitted api_key, and literal api_key.
 	if err := provider.ValidateConfig(testConfig(t, map[string]any{
 		"endpoint": "https://example.com/chat",
 		"model":    "test-model",
 		"api_key":  "literal-key",
 	})); err != nil {
 		t.Fatalf("ValidateConfig(omitted timeout): %v", err)
+	}
+	if err := provider.ValidateConfig(testConfig(t, map[string]any{
+		"endpoint": "https://example.com/chat",
+		"model":    "test-model",
+	})); err != nil {
+		t.Fatalf("ValidateConfig(omitted api_key): %v", err)
 	}
 
 	invalidCases := []struct {
@@ -180,30 +174,22 @@ func TestCoverageProviderValidateAndDefaultConfig(t *testing.T) {
 			want:   "endpoint is required",
 		},
 		{
-			name: "missing credentials",
-			config: testConfig(t, map[string]any{
-				"endpoint": "https://example.com/chat",
-				"model":    "test-model",
-			}),
-			want: "either api_key or api_key_ref is required",
-		},
-		{
-			name: "empty literal api_key",
+			name: "whitespace literal api_key",
 			config: testConfig(t, map[string]any{
 				"endpoint": "https://example.com/chat",
 				"model":    "test-model",
 				"api_key":  "   ",
 			}),
-			want: "api_key must not be empty",
+			want: "api_key must not be whitespace-only",
 		},
 		{
-			name: "invalid api_key_ref",
+			name: "removed api_key_ref rejected",
 			config: testConfig(t, map[string]any{
 				"endpoint":    "https://example.com/chat",
 				"model":       "test-model",
-				"api_key_ref": "env:1BAD",
+				"api_key_ref": "env:LGC_CAPTCHA_API_KEY",
 			}),
-			want: "api_key_ref must be a secret reference",
+			want: `unknown field "api_key_ref"`,
 		},
 		{
 			name: "zero timeout",
@@ -311,7 +297,7 @@ func TestCoverageConfigDefaultsWhenOmitted(t *testing.T) {
 	}
 }
 
-func TestCoverageResolveAPIKeyRules(t *testing.T) {
+func TestCoverageOpenRequiresAPIKey(t *testing.T) {
 	base := func() map[string]any {
 		return map[string]any{
 			"endpoint": "https://example.com/chat",
@@ -322,12 +308,10 @@ func TestCoverageResolveAPIKeyRules(t *testing.T) {
 	cases := []struct {
 		name   string
 		mutate func(map[string]any)
-		want   string
 	}{
-		{"missing reference", func(map[string]any) {}, "api_key_ref is required when api_key is not provided"},
-		{"wrong scheme", func(v map[string]any) { v["api_key_ref"] = "vault:key" }, "api_key_ref must use the env:NAME form"},
-		{"empty name", func(v map[string]any) { v["api_key_ref"] = "env:" }, "api_key_ref must name a valid environment variable"},
-		{"name with space", func(v map[string]any) { v["api_key_ref"] = "env:A B" }, "api_key_ref must name a valid environment variable"},
+		{"missing api_key", func(map[string]any) {}},
+		{"empty api_key", func(v map[string]any) { v["api_key"] = "" }},
+		{"whitespace api_key", func(v map[string]any) { v["api_key"] = "   " }},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -337,81 +321,9 @@ func TestCoverageResolveAPIKeyRules(t *testing.T) {
 			if !errors.Is(err, domain.ErrPlugin) {
 				t.Fatalf("error = %v, want ErrPlugin", err)
 			}
-			if !strings.Contains(err.Error(), testCase.want) {
-				t.Fatalf("error = %v, want %q", err, testCase.want)
+			if !strings.Contains(err.Error(), "api_key is required") {
+				t.Fatalf("error = %v, want api_key is required", err)
 			}
 		})
-	}
-}
-
-func TestCoverageResolveAPIKeyEnvironmentValues(t *testing.T) {
-	const name = "LGC_CAPTCHA_COVERAGE_API_KEY"
-	t.Setenv(name, "   ")
-	values := map[string]any{
-		"endpoint":    "https://example.com/chat",
-		"model":       "test-model",
-		"api_key_ref": "env:" + name,
-		"timeout":     "5s",
-	}
-	_, err := NewSolver(context.Background(), testConfig(t, values))
-	if !errors.Is(err, domain.ErrPlugin) || !strings.Contains(err.Error(), "is empty") {
-		t.Fatalf("blank variable error = %v, want empty diagnostic", err)
-	}
-
-	t.Setenv(name, "resolved-secret")
-	solver, err := NewSolver(context.Background(), testConfig(t, values))
-	if err != nil {
-		t.Fatalf("NewSolver with populated variable: %v", err)
-	}
-	if solver == nil {
-		t.Fatal("NewSolver returned a nil solver")
-	}
-}
-
-func TestCoverageResolveAPIKeyPrefersLiteral(t *testing.T) {
-	t.Setenv("LGC_CAPTCHA_COVERAGE_IGNORED_KEY", "environment-value")
-	values := map[string]any{
-		"endpoint":    "https://example.com/chat",
-		"model":       "test-model",
-		"api_key":     "literal-value",
-		"api_key_ref": "env:LGC_CAPTCHA_COVERAGE_IGNORED_KEY",
-		"timeout":     "5s",
-	}
-	solver, err := NewSolver(context.Background(), testConfig(t, values))
-	if err != nil {
-		t.Fatalf("NewSolver: %v", err)
-	}
-	concrete, ok := solver.(*Solver)
-	if !ok {
-		t.Fatalf("solver type = %T", solver)
-	}
-	if concrete.config.APIKey != "literal-value" {
-		t.Fatalf("API key = %q, want literal-value", concrete.config.APIKey)
-	}
-}
-
-func TestCoverageResolveAPIKeyMissingEnvironment(t *testing.T) {
-	const name = "LGC_CAPTCHA_COVERAGE_UNSET_API_KEY"
-	previous, present := os.LookupEnv(name)
-	if err := os.Unsetenv(name); err != nil {
-		t.Fatalf("unset environment: %v", err)
-	}
-	t.Cleanup(func() {
-		if present {
-			_ = os.Setenv(name, previous)
-			return
-		}
-		_ = os.Unsetenv(name)
-	})
-
-	values := map[string]any{
-		"endpoint":    "https://example.com/chat",
-		"model":       "test-model",
-		"api_key_ref": "env:" + name,
-		"timeout":     "5s",
-	}
-	_, err := NewSolver(context.Background(), testConfig(t, values))
-	if !errors.Is(err, domain.ErrPlugin) || !strings.Contains(err.Error(), name) {
-		t.Fatalf("error = %v, want missing %s diagnostic", err, name)
 	}
 }

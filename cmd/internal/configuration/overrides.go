@@ -48,15 +48,16 @@ func applyGeneralOverrides(file *File, invocation arguments.Invocation) {
 
 func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 	commandOverrides := invocation.CaptchaCommandSet || invocation.CaptchaArgsSet
-	sharedAPIOverrides := invocation.CaptchaEndpointSet || invocation.CaptchaAPIKeyEnvSet
+	sharedAPIOverrides := invocation.CaptchaEndpointSet || invocation.CaptchaAPIKeySet
 	ocrOverrides := invocation.CaptchaOCRBaseURLSet ||
 		invocation.CaptchaOCRAPISet ||
 		invocation.CaptchaOCRPurposeSet ||
-		invocation.CaptchaOCRAPIKeyEnvSet ||
+		invocation.CaptchaOCRAPIKeySet ||
 		invocation.CaptchaOCRRetriesSet
 	multimodalOverrides := invocation.CaptchaMultimodalBaseURLSet ||
 		invocation.CaptchaMultimodalAPISet ||
 		invocation.CaptchaModelSet ||
+		invocation.CaptchaMultimodalAPIKeySet ||
 		invocation.CaptchaThinkingSet ||
 		invocation.CaptchaMultimodalRetriesSet
 	if !commandOverrides && !sharedAPIOverrides && !ocrOverrides && !multimodalOverrides {
@@ -75,7 +76,7 @@ func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 		captchaProvider != DefaultCaptchaProviderID &&
 		captchaProvider != MultimodalCaptchaProviderID {
 		return usageError(
-			"--captcha-endpoint and --captcha-api-key-env require CAPTCHA provider %q or %q",
+			"--captcha-endpoint and --captcha-api-key require CAPTCHA provider %q or %q",
 			DefaultCaptchaProviderID,
 			MultimodalCaptchaProviderID,
 		)
@@ -158,13 +159,10 @@ func applySharedAPIOverrides(
 			return err
 		}
 	}
-	if invocation.CaptchaAPIKeyEnvSet {
-		if err := setJSONField(providerConfig, "api_key_ref", "env:"+invocation.CaptchaAPIKeyEnv); err != nil {
+	if invocation.CaptchaAPIKeySet {
+		if err := setJSONField(providerConfig, "api_key", invocation.CaptchaAPIKey); err != nil {
 			return err
 		}
-		// The command-line reference supersedes a literal key from the
-		// configuration file.
-		delete(providerConfig, "api_key")
 	}
 	return nil
 }
@@ -189,11 +187,10 @@ func applyOCRCaptchaOverrides(
 			return err
 		}
 	}
-	if invocation.CaptchaOCRAPIKeyEnvSet {
-		if err := setJSONField(providerConfig, "api_key_ref", "env:"+invocation.CaptchaOCRAPIKeyEnv); err != nil {
+	if invocation.CaptchaOCRAPIKeySet {
+		if err := setJSONField(providerConfig, "api_key", invocation.CaptchaOCRAPIKey); err != nil {
 			return err
 		}
-		delete(providerConfig, "api_key")
 	}
 	if invocation.CaptchaOCRRetriesSet {
 		if err := setJSONField(providerConfig, "max_transport_retries", invocation.CaptchaOCRRetries); err != nil {
@@ -220,6 +217,11 @@ func applyMultimodalCaptchaOverrides(
 	}
 	if invocation.CaptchaModelSet {
 		if err := setJSONField(providerConfig, "model", invocation.CaptchaModel); err != nil {
+			return err
+		}
+	}
+	if invocation.CaptchaMultimodalAPIKeySet {
+		if err := setJSONField(providerConfig, "api_key", invocation.CaptchaMultimodalAPIKey); err != nil {
 			return err
 		}
 	}

@@ -261,7 +261,7 @@ func writeTestConfig(
 	file.SessionDir = sessionDirectory
 	ocrConfig := file.PluginConfig[configuration.DefaultCaptchaProviderID]
 	setJSONField(t, ocrConfig, "endpoint", serverURL+"/v1/tools/ocr")
-	setJSONField(t, ocrConfig, "api_key_ref", "env:LGC_TEST_API_KEY")
+	setJSONField(t, ocrConfig, "api_key", "test-api-key")
 	encoded, err := configuration.Encode(file)
 	if err != nil {
 		t.Fatalf("encode configuration: %v", err)

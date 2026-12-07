@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -33,7 +32,7 @@ func baseConfig(endpoint string) map[string]any {
 	return map[string]any{
 		"endpoint":              endpoint,
 		"model":                 "test-model",
-		"api_key_ref":           "env:LGC_TEST_API_KEY",
+		"api_key":               "test-secret",
 		"timeout":               "5s",
 		"max_response_bytes":    1 << 16,
 		"max_answer_bytes":      64,
@@ -66,7 +65,6 @@ func chatReply(content string) string {
 }
 
 func TestSolveSendsOpenAIRequest(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	var (
 		mu       sync.Mutex
 		auth     string
@@ -148,7 +146,6 @@ func TestSolveSendsOpenAIRequest(t *testing.T) {
 }
 
 func TestSolveSingleLineFallback(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		_, _ = writer.Write([]byte(chatReply("x9y8")))
 	}))
@@ -164,7 +161,6 @@ func TestSolveSingleLineFallback(t *testing.T) {
 }
 
 func TestSolveRejectsInvalidModelOutputs(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	cases := map[string]string{
 		"prose":        "The answer is a1b2",
 		"multiline":    "a1b2\nc3d4",
@@ -188,7 +184,6 @@ func TestSolveRejectsInvalidModelOutputs(t *testing.T) {
 }
 
 func TestSolveAcceptsExplicitAnswerWithDecoration(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	cases := map[string]string{
 		"code fence": "```json\n{\"answer\":\"a1b2\"}\n```",
 		"trailing":   `{"answer":"a1b2"} extra`,
@@ -213,7 +208,6 @@ func TestSolveAcceptsExplicitAnswerWithDecoration(t *testing.T) {
 }
 
 func TestSolveRetriesTransientStatus(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	var (
 		mu       sync.Mutex
 		requests int
@@ -244,7 +238,6 @@ func TestSolveRetriesTransientStatus(t *testing.T) {
 }
 
 func TestSolveStopsAfterRetryBound(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	var (
 		mu       sync.Mutex
 		requests int
@@ -269,7 +262,6 @@ func TestSolveStopsAfterRetryBound(t *testing.T) {
 }
 
 func TestSolveDoesNotRetryAuthenticationFailure(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	var (
 		mu       sync.Mutex
 		requests int
@@ -294,7 +286,6 @@ func TestSolveDoesNotRetryAuthenticationFailure(t *testing.T) {
 }
 
 func TestSolveRejectsRedirects(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	var (
 		mu       sync.Mutex
 		targeted int
@@ -322,7 +313,6 @@ func TestSolveRejectsRedirects(t *testing.T) {
 }
 
 func TestSolveRejectsOversizedResponse(t *testing.T) {
-	t.Setenv("LGC_TEST_API_KEY", "test-secret")
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		_, _ = writer.Write([]byte(chatReply("a1b2")))
 	}))
@@ -343,32 +333,21 @@ func TestInjectedAPIKey(t *testing.T) {
 	}))
 	defer server.Close()
 	values := baseConfig(server.URL)
-	delete(values, "api_key_ref")
 	values["api_key"] = "injected-key"
 	if _, err := newSolver(t, values).Solve(context.Background(), challenge()); err != nil {
 		t.Fatalf("Solve: %v", err)
 	}
 }
 
-func TestMissingSecretNamesVariable(t *testing.T) {
-	const name = "LGC_TEST_MISSING_CAPTCHA_KEY"
-	previous, present := os.LookupEnv(name)
-	_ = os.Unsetenv(name)
-	t.Cleanup(func() {
-		if present {
-			_ = os.Setenv(name, previous)
-			return
-		}
-		_ = os.Unsetenv(name)
-	})
+func TestMissingAPIKeyRejected(t *testing.T) {
 	values := baseConfig("https://example.invalid/chat/completions")
-	values["api_key_ref"] = "env:" + name
+	delete(values, "api_key")
 	_, err := NewSolver(context.Background(), testConfig(t, values))
 	if !errors.Is(err, domain.ErrPlugin) {
 		t.Fatalf("error = %v, want ErrPlugin", err)
 	}
-	if !strings.Contains(err.Error(), name) {
-		t.Fatalf("error does not name the environment variable: %v", err)
+	if !strings.Contains(err.Error(), "api_key is required") {
+		t.Fatalf("error = %v, want api_key is required", err)
 	}
 }
 
