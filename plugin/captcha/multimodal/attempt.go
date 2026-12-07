@@ -1,12 +1,9 @@
 package multimodal
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -15,101 +12,6 @@ import (
 
 	"github.com/haomingbai/lgc/lib/captcha"
 )
-
-func (s *Solver) attempt(ctx context.Context, body []byte) (string, bool, error) {
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		s.config.Endpoint,
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return "", false, errors.New("build model request")
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Authorization", "Bearer "+s.config.APIKey)
-	request.Header.Set("User-Agent", "lgc-captcha/1")
-
-	response, err := s.client.Do(request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		return "", true, errors.New("model request failed")
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxDiscardBytes))
-		_ = response.Body.Close()
-	}()
-
-	if response.StatusCode != http.StatusOK {
-		return "", transientStatus(response.StatusCode),
-			fmt.Errorf("model endpoint returned status %d", response.StatusCode)
-	}
-
-	payload, exceeded, err := readBounded(response.Body, s.config.MaxResponseBytes)
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		return "", true, errors.New("model response read failed")
-	}
-	if exceeded {
-		return "", false, errors.New("model response exceeds the configured bound")
-	}
-
-	answer, err := decodeChatAnswer(payload, s.config.MaxAnswerBytes)
-	if err != nil {
-		return "", false, err
-	}
-	return answer, false, nil
-}
-
-func decodeChatAnswer(payload []byte, maxAnswerBytes int) (string, error) {
-	var decoded chatResponse
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		return "", errors.New("model response is malformed")
-	}
-	if len(decoded.Choices) == 0 {
-		return "", errors.New("model response contains no choices")
-	}
-	if len(decoded.Choices) > 1 {
-		return "", errors.New("model response contains multiple choices")
-	}
-	return extractAnswer(decoded.Choices[0].Message.Content, maxAnswerBytes)
-}
-
-func (s *Solver) buildRequest(mediaType string, image []byte) ([]byte, error) {
-	prompt := s.config.Prompt
-	if strings.TrimSpace(prompt) == "" {
-		prompt = defaultPrompt
-	}
-	dataURI := "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(image)
-	request := chatRequest{
-		Model: s.config.Model,
-		Messages: []chatMessage{{
-			Role: "user",
-			Content: []chatContent{
-				{Type: "text", Text: prompt},
-				{Type: "image_url", ImageURL: &imageURL{URL: dataURI}},
-			},
-		}},
-		MaxTokens:   s.config.MaxOutputTokens,
-		Temperature: 0,
-	}
-	if s.config.DisableThinking {
-		request.Thinking = &thinkingMode{Type: "disabled"}
-	}
-	if s.config.JSONResponse {
-		request.ResponseFormat = &responseFormat{Type: "json_object"}
-	}
-	encoded, err := json.Marshal(request)
-	if err != nil {
-		return nil, errors.New("encode model request")
-	}
-	return encoded, nil
-}
 
 func extractAnswer(raw string, maxAnswerBytes int) (string, error) {
 	content := strings.TrimSpace(raw)

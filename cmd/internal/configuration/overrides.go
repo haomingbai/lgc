@@ -54,6 +54,7 @@ func applyCaptchaOverrides(file *File, invocation arguments.Invocation) error {
 		invocation.CaptchaDeepSeekOCRAPIKeyEnvSet ||
 		invocation.CaptchaDeepSeekOCRRetriesSet
 	multimodalOverrides := invocation.CaptchaMultimodalBaseURLSet ||
+		invocation.CaptchaMultimodalAPISet ||
 		invocation.CaptchaModelSet ||
 		invocation.CaptchaThinkingSet ||
 		invocation.CaptchaMultimodalRetriesSet
@@ -205,6 +206,11 @@ func applyMultimodalCaptchaOverrides(
 			return err
 		}
 		delete(providerConfig, "endpoint")
+	}
+	if invocation.CaptchaMultimodalAPISet {
+		if err := setJSONField(providerConfig, "api", invocation.CaptchaMultimodalAPI); err != nil {
+			return err
+		}
 	}
 	if invocation.CaptchaModelSet {
 		if err := setJSONField(providerConfig, "model", invocation.CaptchaModel); err != nil {

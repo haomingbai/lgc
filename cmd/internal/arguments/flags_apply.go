@@ -179,6 +179,13 @@ func applyMultimodalCaptchaFlags(
 		invocation.CaptchaMultimodalBaseURL = values.captchaMultimodalBaseURL
 		invocation.CaptchaMultimodalBaseURLSet = true
 	}
+	if set["captcha-multimodal-api"] {
+		if strings.TrimSpace(values.captchaMultimodalAPI) == "" {
+			return usageError("--captcha-multimodal-api requires a non-empty API protocol")
+		}
+		invocation.CaptchaMultimodalAPI = values.captchaMultimodalAPI
+		invocation.CaptchaMultimodalAPISet = true
+	}
 	if set["captcha-model"] {
 		if strings.TrimSpace(values.captchaModel) == "" {
 			return usageError("--captcha-model requires a non-empty model name")

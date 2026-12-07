@@ -112,6 +112,8 @@ type Invocation struct {
 	CaptchaDeepSeekOCRRetriesSet   bool
 	CaptchaMultimodalBaseURL       string
 	CaptchaMultimodalBaseURLSet    bool
+	CaptchaMultimodalAPI           string
+	CaptchaMultimodalAPISet        bool
 	CaptchaMultimodalRetries       int
 	CaptchaMultimodalRetriesSet    bool
 

@@ -16,13 +16,16 @@ func (captchaFailingReader) Read([]byte) (int, error) {
 }
 
 func TestCoverageAttemptRejectsInvalidEndpoint(t *testing.T) {
-	solver := &Solver{
-		config: Config{Endpoint: "http://[::1"},
-		client: http.DefaultClient,
-	}
-	_, retryable, err := solver.attempt(context.Background(), []byte("{}"))
+	_, retryable, err := postJSONRequest(
+		context.Background(),
+		http.DefaultClient,
+		"http://[::1",
+		nil,
+		map[string]string{"hello": "world"},
+		1024,
+	)
 	if err == nil {
-		t.Fatal("attempt accepted an invalid endpoint")
+		t.Fatal("postJSONRequest accepted an invalid endpoint")
 	}
 	if !strings.Contains(err.Error(), "build model request") {
 		t.Fatalf("error = %v, want build diagnostic", err)

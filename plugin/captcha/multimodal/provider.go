@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/haomingbai/lgc/lib/captcha"
@@ -20,8 +21,18 @@ const (
 	// APIVersion is the extension API version implemented by this provider.
 	APIVersion = 1
 
+	// APIChatCompletions selects the OpenAI-compatible Chat Completions API.
+	APIChatCompletions = "chat_completions"
+	// APIResponses selects the OpenAI Responses API.
+	APIResponses = "responses"
+	// APIAnthropics selects the Anthropic Messages API.
+	APIAnthropics = "anthropics"
+
 	defaultBaseURL          = "https://api.deepseek.com"
+	defaultAPI              = APIChatCompletions
 	defaultChatPath         = "/chat/completions"
+	defaultResponsesPath    = "/responses"
+	defaultAnthropicPath    = "/v1/messages"
 	defaultModel            = "deepseek-flash"
 	defaultAPIKeyRef        = "env:LGC_CAPTCHA_API_KEY"
 	defaultTimeout          = 60 * time.Second
@@ -45,6 +56,7 @@ const (
 type Config struct {
 	BaseURL             string        `json:"base_url"`
 	Endpoint            string        `json:"endpoint,omitempty"`
+	API                 string        `json:"api"`
 	Model               string        `json:"model"`
 	APIKeyRef           string        `json:"api_key_ref"`
 	APIKey              string        `json:"api_key,omitempty"` // resolved transiently by cmd
@@ -99,6 +111,7 @@ func (*Provider) ValidateConfig(providerConfig port.ProviderConfig) error {
 func (*Provider) DefaultConfig() port.ProviderConfig {
 	return port.ProviderConfig{
 		"base_url":              pluginutil.MarshalRaw(defaultBaseURL),
+		"api":                   pluginutil.MarshalRaw(defaultAPI),
 		"model":                 pluginutil.MarshalRaw(defaultModel),
 		"api_key_ref":           pluginutil.MarshalRaw(defaultAPIKeyRef),
 		"timeout":               pluginutil.MarshalRaw(defaultTimeoutString),
@@ -136,13 +149,20 @@ func NewSolver(
 			return http.ErrUseLastResponse
 		},
 	}
-	return &Solver{config: config, client: client}, nil
+	modelProvider, err := newModelProvider(config, client)
+	if err != nil {
+		return nil, domain.Wrap(domain.ErrPlugin, operation, err)
+	}
+	return &Solver{
+		config:        config,
+		modelProvider: modelProvider,
+	}, nil
 }
 
 // Solver implements the multimodal CAPTCHA capability.
 type Solver struct {
-	config Config
-	client *http.Client
+	config        Config
+	modelProvider ModelProvider
 }
 
 // Solve sends one fetched challenge to the configured model endpoint.
@@ -158,9 +178,14 @@ func (s *Solver) Solve(
 	if err != nil {
 		return "", domain.Wrap(domain.ErrCaptchaRequired, operation, err)
 	}
-	body, err := s.buildRequest(mediaType, challenge.Image)
-	if err != nil {
-		return "", domain.Wrap(domain.ErrCaptchaRequired, operation, err)
+	prompt := s.config.Prompt
+	if strings.TrimSpace(prompt) == "" {
+		prompt = defaultPrompt
+	}
+	request := ImageRequest{
+		Prompt:    prompt,
+		MediaType: mediaType,
+		Image:     challenge.Image,
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, s.config.Timeout)
@@ -174,9 +199,13 @@ func (s *Solver) Solve(
 				return "", domain.Wrap(domain.ErrCaptchaRequired, operation, pluginutil.ContextCause(ctx, runCtx))
 			}
 		}
-		answer, retryable, err := s.attempt(runCtx, body)
+		rawText, retryable, err := s.modelProvider.Recognize(runCtx, request)
 		if err == nil {
-			return answer, nil
+			answer, extractErr := extractAnswer(rawText, s.config.MaxAnswerBytes)
+			if extractErr == nil {
+				return answer, nil
+			}
+			return "", domain.Wrap(domain.ErrCaptchaRequired, operation, extractErr)
 		}
 		lastErr = err
 		if runCtx.Err() != nil {

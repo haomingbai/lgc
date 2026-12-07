@@ -18,6 +18,7 @@ var secretReferencePattern = regexp.MustCompile(`^env:[A-Za-z_][A-Za-z0-9_]*$`)
 type configWire struct {
 	BaseURL             string               `json:"base_url"`
 	Endpoint            string               `json:"endpoint"`
+	API                 string               `json:"api"`
 	Model               string               `json:"model"`
 	APIKeyRef           *string              `json:"api_key_ref"`
 	APIKey              *string              `json:"api_key"`
@@ -79,9 +80,15 @@ func decodeConfigDocument(
 		return Config{}, configWire{}, err
 	}
 
+	api := strings.TrimSpace(wire.API)
+	if api == "" {
+		api = defaultAPI
+	}
+
 	config := Config{
 		BaseURL:         strings.TrimSpace(wire.BaseURL),
 		Endpoint:        strings.TrimSpace(wire.Endpoint),
+		API:             api,
 		Model:           strings.TrimSpace(wire.Model),
 		DisableThinking: true,
 		JSONResponse:    true,
@@ -113,6 +120,11 @@ func validateCoreFields(
 	timeout *pluginutil.Duration,
 	requireTimeout bool,
 ) error {
+	switch config.API {
+	case APIChatCompletions, APIResponses, APIAnthropics:
+	default:
+		return errors.New("api must be chat_completions, responses, or anthropics")
+	}
 	if config.Endpoint == "" {
 		if config.BaseURL == "" {
 			return errors.New("endpoint is required")
@@ -120,7 +132,7 @@ func validateCoreFields(
 		if err := validateEndpoint(config.BaseURL); err != nil {
 			return err
 		}
-		config.Endpoint = strings.TrimRight(config.BaseURL, "/") + defaultChatPath
+		config.Endpoint = resolveEndpoint(config.BaseURL, config.API)
 	} else {
 		if err := validateEndpoint(config.Endpoint); err != nil {
 			return err
@@ -258,4 +270,24 @@ func isLoopbackHost(host string) bool {
 	}
 	address := net.ParseIP(host)
 	return address != nil && address.IsLoopback()
+}
+
+func resolveEndpoint(baseURL, api string) string {
+	trimmed := strings.TrimRight(baseURL, "/")
+	switch api {
+	case APIResponses:
+		return trimmed + defaultResponsesPath
+	case APIAnthropics:
+		if parsed, err := url.Parse(baseURL); err == nil &&
+			strings.EqualFold(parsed.Hostname(), "api.deepseek.com") &&
+			(parsed.Path == "" || parsed.Path == "/") {
+			return trimmed + "/anthropic/v1/messages"
+		}
+		if strings.HasSuffix(trimmed, "/v1") {
+			return trimmed + "/messages"
+		}
+		return trimmed + defaultAnthropicPath
+	default:
+		return trimmed + defaultChatPath
+	}
 }

@@ -31,6 +31,7 @@ type commandFlags struct {
 	captchaDeepSeekOCRAPIKeyEnv string
 	captchaDeepSeekOCRRetries   int
 	captchaMultimodalBaseURL    string
+	captchaMultimodalAPI        string
 	captchaMultimodalModel      string
 	captchaMultimodalAPIKeyEnv  string
 	captchaMultimodalThinking   bool
@@ -127,6 +128,7 @@ func addCommonFlags(flagSet *pflag.FlagSet, values *commandFlags) {
 	flagSet.StringVarP(&values.captchaDeepSeekOCRAPIKeyEnv, "captcha-deepseek-ocr-api-key-env", "", "", "environment variable holding the DeepSeek OCR API key")
 	flagSet.IntVarP(&values.captchaDeepSeekOCRRetries, "captcha-deepseek-ocr-retries", "", 0, "transport retry bound for the DeepSeek OCR CAPTCHA provider")
 	flagSet.StringVarP(&values.captchaMultimodalBaseURL, "captcha-multimodal-base-url", "", "", "base URL for the multimodal CAPTCHA provider")
+	flagSet.StringVarP(&values.captchaMultimodalAPI, "captcha-multimodal-api", "", "", "multimodal API protocol: chat_completions, responses, or anthropics")
 	flagSet.StringVarP(&values.captchaMultimodalModel, "captcha-multimodal-model", "", "", "model name for the multimodal CAPTCHA provider")
 	flagSet.StringVarP(&values.captchaMultimodalAPIKeyEnv, "captcha-multimodal-api-key-env", "", "", "environment variable holding the multimodal CAPTCHA API key")
 	flagSet.BoolVarP(&values.captchaMultimodalThinking, "captcha-multimodal-thinking", "", false, "enable model thinking for the multimodal CAPTCHA provider")
