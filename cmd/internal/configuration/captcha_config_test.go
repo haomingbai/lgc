@@ -332,3 +332,32 @@ func TestInvalidCaptchaStrategyAndMismatchRejected(t *testing.T) {
 		t.Fatalf("ocr flag on multimodal err = %v, want ErrUsage", err)
 	}
 }
+
+func TestMultimodalAPIAndRetryOverrides(t *testing.T) {
+	isolateEnvironment(t)
+	cfg, err := readConfiguration(t, arguments.Invocation{
+		Command:                     arguments.CommandLogin,
+		CaptchaProvider:             MultimodalCaptchaProviderID,
+		CaptchaProviderSet:          true,
+		CaptchaMultimodalAPI:        "anthropics",
+		CaptchaMultimodalAPISet:     true,
+		CaptchaThinking:             true,
+		CaptchaThinkingSet:          true,
+		CaptchaMultimodalRetries:    3,
+		CaptchaMultimodalRetriesSet: true,
+	})
+	if err != nil {
+		t.Fatalf("readConfiguration multimodal overrides: %v", err)
+	}
+	mmCfg := cfg.PluginConfig[MultimodalCaptchaProviderID]
+	if got := decodeStringValue(t, mmCfg, "api"); got != "anthropics" {
+		t.Fatalf("multimodal api = %q, want anthropics", got)
+	}
+	var retries int
+	if err := json.Unmarshal(mmCfg["max_transport_retries"], &retries); err != nil {
+		t.Fatalf("decode max_transport_retries: %v", err)
+	}
+	if retries != 3 {
+		t.Fatalf("max_transport_retries = %d, want 3", retries)
+	}
+}
