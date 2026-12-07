@@ -1,7 +1,9 @@
 package configuration
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/haomingbai/lgc/lib/domain"
@@ -87,4 +89,67 @@ func TestCoverageCatalogValidationDelegation(t *testing.T) {
 	if !errors.Is(err, domain.ErrUsage) {
 		t.Fatalf("session store validation error = %v, want usage", err)
 	}
+}
+
+func TestCoverageValidateInactivePluginConfigs(t *testing.T) {
+	t.Run("rejects invalid inactive multimodal config", func(t *testing.T) {
+		catalog := newFakeCatalog()
+		file := DefaultFile(catalog)
+		file.Plugins.Captcha = DefaultCaptchaProviderID
+		file.PluginConfig[MultimodalCaptchaProviderID]["api_key"] = json.RawMessage(`"   "`)
+
+		err := validateFile(file, catalog)
+		if !errors.Is(err, domain.ErrUsage) || !strings.Contains(err.Error(), "plugin_config."+MultimodalCaptchaProviderID) {
+			t.Fatalf("error = %v, want usage error for %s", err, MultimodalCaptchaProviderID)
+		}
+	})
+
+	t.Run("rejects invalid inactive command config", func(t *testing.T) {
+		catalog := newFakeCatalog()
+		file := DefaultFile(catalog)
+		file.Plugins.Captcha = DefaultCaptchaProviderID
+		file.PluginConfig[CommandCaptchaProviderID] = port.ProviderConfig{}
+
+		err := validateFile(file, catalog)
+		if !errors.Is(err, domain.ErrUsage) || !strings.Contains(err.Error(), "plugin_config."+CommandCaptchaProviderID) {
+			t.Fatalf("error = %v, want usage error for %s", err, CommandCaptchaProviderID)
+		}
+	})
+
+	t.Run("rejects null config on disabled captcha provider", func(t *testing.T) {
+		catalog := newFakeCatalog()
+		file := DefaultFile(catalog)
+		file.Plugins.Captcha = ""
+		file.PluginConfig[DefaultCaptchaProviderID] = nil
+
+		err := validateFile(file, catalog)
+		if !errors.Is(err, domain.ErrUsage) || !strings.Contains(err.Error(), "plugin_config."+DefaultCaptchaProviderID) {
+			t.Fatalf("error = %v, want usage error for %s", err, DefaultCaptchaProviderID)
+		}
+	})
+
+	t.Run("does not validate active provider twice", func(t *testing.T) {
+		catalog := newFakeCatalog()
+		calls := map[string]int{}
+		for id, orig := range catalog.validators {
+			providerID := id
+			validator := orig
+			catalog.validators[providerID] = func(cfg port.ProviderConfig) error {
+				calls[providerID]++
+				return validator(cfg)
+			}
+		}
+		file := DefaultFile(catalog)
+		file.CaptchaStrategy = CaptchaStrategyRoundRobin
+		file.CaptchaProviders = []string{DefaultCaptchaProviderID, DefaultCaptchaProviderID}
+		if err := validateFile(file, catalog); err != nil {
+			t.Fatalf("validateFile: %v", err)
+		}
+		if calls[DefaultCaptchaProviderID] != 1 {
+			t.Fatalf("validator calls for %s = %d, want 1", DefaultCaptchaProviderID, calls[DefaultCaptchaProviderID])
+		}
+		if calls[MultimodalCaptchaProviderID] != 1 {
+			t.Fatalf("validator calls for %s = %d, want 1", MultimodalCaptchaProviderID, calls[MultimodalCaptchaProviderID])
+		}
+	})
 }

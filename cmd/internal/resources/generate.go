@@ -314,7 +314,7 @@ func generateConfigShow(
 	cfg configuration.Configuration,
 	bundle *ExecutionResources,
 ) error {
-	content, err := configuration.Encode(configuration.EffectiveFile(cfg))
+	content, err := configuration.EncodeEffective(cfg)
 	if err != nil {
 		return err
 	}

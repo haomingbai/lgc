@@ -60,6 +60,29 @@ type PluginSelection struct {
 	ProblemLoader string `json:"problem_loader,omitempty"`
 }
 
+type effectivePluginSelection struct {
+	Captcha       string `json:"captcha"`
+	SessionStore  string `json:"session_store,omitempty"`
+	RecordUpdate  string `json:"record_update,omitempty"`
+	ProblemLoader string `json:"problem_loader,omitempty"`
+}
+
+type effectiveFile struct {
+	Profile          string                         `json:"profile,omitempty"`
+	BaseURL          string                         `json:"base_url,omitempty"`
+	Account          string                         `json:"account,omitempty"`
+	RequestTimeout   string                         `json:"request_timeout,omitempty"`
+	JudgeTimeout     string                         `json:"judge_timeout,omitempty"`
+	PollInterval     string                         `json:"poll_interval,omitempty"`
+	CaptchaRetries   int                            `json:"captcha_retries"`
+	CaptchaStrategy  string                         `json:"captcha_strategy,omitempty"`
+	CaptchaProviders []string                       `json:"captcha_providers,omitempty"`
+	SessionDir       string                         `json:"session_dir,omitempty"`
+	Language         string                         `json:"language,omitempty"`
+	Plugins          effectivePluginSelection       `json:"plugins"`
+	PluginConfig     map[string]port.ProviderConfig `json:"plugin_config,omitempty"`
+}
+
 // File is the on-disk JSON configuration document.
 //
 // Duration fields use Go duration syntax ("30s", "3m"). Unknown fields are
@@ -219,6 +242,38 @@ func Encode(file File) ([]byte, error) {
 	return append(encoded, '\n'), nil
 }
 
+// EncodeEffective renders the effective configuration for "config show",
+// redacting secrets like EffectiveFile while preserving explicit zero values
+// such as captcha_retries: 0 and plugins.captcha: "".
+func EncodeEffective(configurationValue Configuration) ([]byte, error) {
+	file := EffectiveFile(configurationValue)
+	display := effectiveFile{
+		Profile:          file.Profile,
+		BaseURL:          file.BaseURL,
+		Account:          file.Account,
+		RequestTimeout:   file.RequestTimeout,
+		JudgeTimeout:     file.JudgeTimeout,
+		PollInterval:     file.PollInterval,
+		CaptchaRetries:   file.CaptchaRetries,
+		CaptchaStrategy:  file.CaptchaStrategy,
+		CaptchaProviders: file.CaptchaProviders,
+		SessionDir:       file.SessionDir,
+		Language:         file.Language,
+		Plugins: effectivePluginSelection{
+			Captcha:       file.Plugins.Captcha,
+			SessionStore:  file.Plugins.SessionStore,
+			RecordUpdate:  file.Plugins.RecordUpdate,
+			ProblemLoader: file.Plugins.ProblemLoader,
+		},
+		PluginConfig: file.PluginConfig,
+	}
+	encoded, err := json.MarshalIndent(display, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode configuration: %w", err)
+	}
+	return append(encoded, '\n'), nil
+}
+
 // EffectiveFile renders the effective configuration as a displayable document.
 // Resolved secrets and any literal secret fields are removed.
 func EffectiveFile(configurationValue Configuration) File {
@@ -267,7 +322,9 @@ func finalize(
 	}
 
 	sessionDirectory := file.SessionDir
-	if strings.TrimSpace(sessionDirectory) == "" {
+	if root := configuredSessionRoot(file); root != "" {
+		sessionDirectory = root
+	} else if strings.TrimSpace(sessionDirectory) == "" {
 		sessionDirectory, err = defaultSessionDir()
 		if err != nil {
 			return Configuration{}, err
@@ -315,6 +372,24 @@ func parseDurationField(name, value string) (time.Duration, error) {
 		return 0, usageError("configuration %s must be positive", name)
 	}
 	return duration, nil
+}
+
+func configuredSessionRoot(file File) string {
+	if file.Plugins.SessionStore != DefaultSessionStoreProviderID {
+		return ""
+	}
+	raw, ok := file.PluginConfig[DefaultSessionStoreProviderID]["root"]
+	if !ok || len(raw) == 0 {
+		return ""
+	}
+	var root string
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return ""
+	}
+	if strings.TrimSpace(root) == "" {
+		return ""
+	}
+	return root
 }
 
 func defaultSessionDir() (string, error) {

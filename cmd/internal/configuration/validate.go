@@ -3,6 +3,7 @@ package configuration
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/haomingbai/lgc/lib/domain"
@@ -128,17 +129,45 @@ func validatePluginConfigs(file File, catalog ProviderCatalog) error {
 	} else {
 		active = append(active, file.Plugins.Captcha)
 	}
+	validated := make(map[string]struct{}, len(active)+len(file.PluginConfig))
 	for _, providerID := range active {
 		if providerID == "" {
 			continue
 		}
-		if err := catalog.ValidateConfig(providerID, file.PluginConfig[providerID]); err != nil {
-			return domain.Wrap(
-				domain.ErrUsage,
-				fmt.Sprintf("configuration plugin_config.%s", providerID),
-				err,
-			)
+		if _, seen := validated[providerID]; seen {
+			continue
 		}
+		validated[providerID] = struct{}{}
+		if err := validateProviderConfig(catalog, providerID, file.PluginConfig[providerID]); err != nil {
+			return err
+		}
+	}
+	inactive := make([]string, 0, len(file.PluginConfig))
+	for providerID := range file.PluginConfig {
+		if _, seen := validated[providerID]; !seen {
+			inactive = append(inactive, providerID)
+		}
+	}
+	slices.Sort(inactive)
+	for _, providerID := range inactive {
+		if err := validateProviderConfig(catalog, providerID, file.PluginConfig[providerID]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateProviderConfig(
+	catalog ProviderCatalog,
+	providerID string,
+	providerConfig port.ProviderConfig,
+) error {
+	if err := catalog.ValidateConfig(providerID, providerConfig); err != nil {
+		return domain.Wrap(
+			domain.ErrUsage,
+			fmt.Sprintf("configuration plugin_config.%s", providerID),
+			err,
+		)
 	}
 	return nil
 }

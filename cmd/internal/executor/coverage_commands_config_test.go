@@ -50,28 +50,44 @@ func TestCoverageConfigInitMkdirFailure(t *testing.T) {
 	}
 }
 
-func TestCoverageConfigInitForceRenameFailureOnDirectory(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "existing-directory")
+func TestCoverageConfigInitRejectsExistingDirectory(t *testing.T) {
+	parent := t.TempDir()
+	directory := filepath.Join(parent, "existing-directory")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatalf("create directory: %v", err)
 	}
-	bundle := &resources.ExecutionResources{
-		Command: resources.CommandConfigInit,
-		ConfigInit: &resources.ConfigInitPlan{
-			Path:    directory,
-			Force:   true,
-			Content: []byte("{}\n"),
-		},
-	}
-	result, exitCode, _, stderr := executeBundle(t, bundle)
-	if exitCode != ExitUsage {
-		t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
-	}
-	if result.Error == nil || result.Error.Category != "usage" {
-		t.Fatalf("result error = %+v", result.Error)
-	}
-	if !strings.Contains(result.Error.Message, "write configuration") {
-		t.Fatalf("message = %q", result.Error.Message)
+	for _, force := range []bool{false, true} {
+		mode := "without_force"
+		if force {
+			mode = "with_force"
+		}
+		t.Run(mode, func(t *testing.T) {
+			bundle := &resources.ExecutionResources{
+				Command: resources.CommandConfigInit,
+				ConfigInit: &resources.ConfigInitPlan{
+					Path:    directory,
+					Force:   force,
+					Content: []byte("{}\n"),
+				},
+			}
+			result, exitCode, _, stderr := executeBundle(t, bundle)
+			if exitCode != ExitUsage {
+				t.Fatalf("exit = %d, stderr = %s", exitCode, stderr)
+			}
+			if result.Error == nil || result.Error.Category != "usage" {
+				t.Fatalf("result error = %+v", result.Error)
+			}
+			if !strings.Contains(result.Error.Message, "configuration path is a directory") {
+				t.Fatalf("message = %q", result.Error.Message)
+			}
+			entries, err := os.ReadDir(parent)
+			if err != nil {
+				t.Fatalf("read parent dir: %v", err)
+			}
+			if len(entries) != 1 || entries[0].Name() != "existing-directory" {
+				t.Fatalf("unexpected entries in parent dir: %+v", entries)
+			}
+		})
 	}
 }
 

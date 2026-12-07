@@ -186,6 +186,12 @@ func TestGenerateStaticCommands(t *testing.T) {
 		if bundle.Login != nil || bundle.Submit != nil || bundle.Problem != nil {
 			t.Fatalf("%s unexpectedly populated live command plans", command)
 		}
+		if command == arguments.CommandConfigShow {
+			text := string(bundle.ConfigShow.Content)
+			if !strings.Contains(text, `"captcha_retries": 0`) || !strings.Contains(text, `"captcha": ""`) {
+				t.Fatalf("config show dropped explicit zero values:\n%s", text)
+			}
+		}
 		if err := bundle.Close(); err != nil {
 			t.Fatalf("%s close failed: %v", command, err)
 		}

@@ -130,6 +130,9 @@ func (e *Executor) configInit(
 	if plan == nil || plan.Path == "" {
 		return nil, internalError("config init resources are incomplete")
 	}
+	if info, err := os.Stat(plan.Path); err == nil && info.IsDir() {
+		return nil, usageError("configuration path is a directory: %s", plan.Path)
+	}
 	if err := os.MkdirAll(filepath.Dir(plan.Path), 0o700); err != nil {
 		return nil, domain.Wrap(domain.ErrUsage, "create configuration directory", err)
 	}
