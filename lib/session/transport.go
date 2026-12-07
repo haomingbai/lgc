@@ -37,7 +37,8 @@ func (s *LuoguSession) Do(
 	}, nil
 }
 
-// do performs one bounded same-origin exchange.
+// do performs one bounded same-origin exchange, transparently handling at most
+// one short C3VK anti-bot challenge on GET requests.
 func (s *LuoguSession) do(
 	ctx context.Context,
 	method string,
@@ -48,7 +49,7 @@ func (s *LuoguSession) do(
 	if ctx == nil {
 		return 0, nil, nil, domain.Wrap(domain.ErrUsage, "session request", errNilContext)
 	}
-	method = strings.TrimSpace(method)
+	method = strings.ToUpper(strings.TrimSpace(method))
 	if method == "" {
 		method = http.MethodGet
 	}
@@ -71,7 +72,41 @@ func (s *LuoguSession) do(
 		defer cancel()
 	}
 
-	request, err := buildHTTPRequest(requestContext, method, requestURL, header, body)
+	status, responseHeader, data, err := s.doOnce(
+		requestContext,
+		method,
+		path,
+		requestURL,
+		header,
+		body,
+	)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if method == http.MethodGet && status == http.StatusOK && isC3VKChallenge(responseHeader, data) {
+		if err := requestContext.Err(); err != nil {
+			return 0, nil, nil, err
+		}
+		s.jar.SetCookies(s.origin, []*http.Cookie{{
+			Name:   "C3VK",
+			Value:  parseChallengeCookie(data),
+			Path:   "/",
+			MaxAge: challengeCookieMaxAge,
+		}})
+		return s.doOnce(requestContext, method, path, requestURL, header, body)
+	}
+	return status, responseHeader, data, nil
+}
+
+func (s *LuoguSession) doOnce(
+	ctx context.Context,
+	method string,
+	path string,
+	requestURL *url.URL,
+	header http.Header,
+	body []byte,
+) (int, http.Header, []byte, error) {
+	request, err := buildHTTPRequest(ctx, method, requestURL, header, body)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -92,6 +127,27 @@ func (s *LuoguSession) do(
 		return 0, nil, nil, classifyResponseReadError(method, path, err)
 	}
 	return response.StatusCode, response.Header.Clone(), data, nil
+}
+
+func isC3VKChallenge(header http.Header, data []byte) bool {
+	if len(data) == 0 || len(data) > maxChallengeBodyBytes {
+		return false
+	}
+	if !isHTMLResponse(header, data) {
+		return false
+	}
+	if parseCSRFToken(data) != "" {
+		return false
+	}
+	return parseChallengeCookie(data) != ""
+}
+
+func isHTMLResponse(header http.Header, data []byte) bool {
+	if strings.Contains(strings.ToLower(header.Get("Content-Type")), "text/html") {
+		return true
+	}
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+	return len(trimmed) > 0 && trimmed[0] == '<'
 }
 
 func buildHTTPRequest(

@@ -21,6 +21,10 @@ const (
 	defaultRequestTimeout = 30 * time.Second
 	// maxResponseBody bounds every response body owned by this package.
 	maxResponseBody = int64(8 << 20)
+	// maxChallengeBodyBytes bounds a short C3VK anti-bot HTML interstitial.
+	maxChallengeBodyBytes = 4096
+	// challengeCookieMaxAge matches the observed C3VK Max-Age attribute.
+	challengeCookieMaxAge = 300
 	// maxRedirects bounds a single redirect chain.
 	maxRedirects = 10
 	// defaultLoginCaptchaRetries is the number of fresh-challenge retries

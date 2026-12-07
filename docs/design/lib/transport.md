@@ -48,7 +48,9 @@ Each operation follows the same pipeline:
    supplied them.
 6. Send through the shared client.
 7. Follow at most ten same-origin redirects with the same cookie jar.
-8. Read at most 8 MiB and return the status, headers, and body to the caller.
+8. Read at most 8 MiB and return the status, headers, and body to the caller,
+   except for HTTP `200` `GET` responses matching a short `C3VK` anti-bot
+   challenge script, which store `C3VK` in the jar and replay the `GET` once.
 9. Close the body and classify transport failures without exposing a
    secret-bearing body.
 
@@ -63,12 +65,23 @@ There is one cookie jar for `www.luogu.com.cn`.
 - Preserve cookies returned by login, challenge, redirect, and submission
   responses.
 - Reject login success when either rotated session cookie is absent.
-- Keep `C3VK` updates from each challenge response and from the root-page
-  anti-bot script.
+- Keep `C3VK` updates from each challenge response and from short `C3VK`
+  anti-bot scripts returned on `GET` requests.
 - Read the current CSRF token from HTML metadata, not from a cookie.
-- `EnsureCSRF` tries `GET /` first. If the response is the short anti-bot
-  script, it stores the script's `C3VK` value, retries `GET /` once, and then
-  falls back to `GET /auth/login`.
+- On any `GET` request (after method normalization), an HTTP `200` response is
+  recognized as a `C3VK` challenge only when all of the following hold:
+  - the body is non-empty and at most `4096` bytes;
+  - the response is HTML (`Content-Type` contains `text/html`, or the trimmed
+    body begins with `<`);
+  - no `csrf-token` meta element is present;
+  - a valid `C3VK=` cookie value is extracted from the script.
+  When matched on the first attempt, the transport stores `C3VK` (`Path=/`,
+  `Max-Age=300`) in the shared jar and replays the same `GET` request at most
+  once while honoring caller context cancellation and timeouts.
+- `EnsureCSRF` tries `GET /` first and falls back to `GET /auth/login`; any
+  single-shot `C3VK` challenge on either page, on `/problem/{pid}?_contentOnly=1`,
+  on `/_lfe/config/auth`, or on `/record/{rid}` is handled transparently by the
+  shared `GET` transport.
 - Callers set `X-CSRF-Token`; the transport does not inject it implicitly.
 - Never fetch a problem page solely to obtain CSRF state.
 
@@ -153,7 +166,10 @@ errors. Large or unexpected bodies are bounded before decoding.
 
 ## Retry boundary
 
-Retry belongs to the operation, not a universal transport interceptor.
+Retry belongs to the operation, not a universal transport interceptor. The only
+transport-level replay is the single-shot `C3VK` anti-bot challenge replay on
+HTTP `200` `GET` requests described above; it never replays `POST` or other
+non-`GET` methods and never replays more than once per `Do` call.
 
 - Judge polling repeats idempotent record GETs under its observation policy.
 - A 403 on the record GET may trigger one CSRF refresh and one replay.
@@ -175,6 +191,10 @@ receives authentication material only through an explicit, narrow input.
 - The same transport and cookie jar survive across requests.
 - Redirects preserve appropriate cookies and reject cross-origin forwarding.
 - CSRF recovery follows the root C3VK script or falls back to the login page.
+- `GET` requests transparently solve a single-shot `C3VK` anti-bot script,
+  persist `C3VK` in the jar, and stop after one replay on repeated challenges.
+- Non-`GET` requests, oversized HTML (> 4096 bytes), and JSON responses
+  containing `C3VK=` are never replayed.
 - Response bodies are drained and closed on success and failure.
 - Concurrent requests cancel independently.
 - HTTP/2 is attempted when the transport would otherwise disable it.

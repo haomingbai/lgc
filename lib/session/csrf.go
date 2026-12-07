@@ -15,9 +15,10 @@ import (
 // when the cached value is absent.
 //
 // The root page may answer with a small anti-bot script instead of HTML. The
-// script sets a C3VK cookie and reloads the page. The helper below follows that
-// one-shot challenge deterministically. If the root page still has no token,
-// the login page is an equivalent CSRF source for authenticated JSON requests.
+// script sets a C3VK cookie and reloads the page. The shared GET transport
+// follows that one-shot challenge deterministically. If the root page still
+// has no token, the login page is an equivalent CSRF source for authenticated
+// JSON requests.
 func (s *LuoguSession) EnsureCSRF(ctx context.Context) (string, error) {
 	s.mu.RLock()
 	token := s.csrfToken
@@ -51,8 +52,8 @@ func (s *LuoguSession) EnsureCSRF(ctx context.Context) (string, error) {
 	return s.csrfToken, nil
 }
 
-// fetchCSRFPage obtains a CSRF token from one HTML page, following the
-// root-page C3VK challenge at most once.
+// fetchCSRFPage obtains a CSRF token from one HTML page. Any one-shot C3VK
+// anti-bot challenge is handled transparently by s.do.
 func (s *LuoguSession) fetchCSRFPage(
 	ctx context.Context,
 	path string,
@@ -60,41 +61,26 @@ func (s *LuoguSession) fetchCSRFPage(
 ) (string, error) {
 	headers := http.Header{}
 	headers.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-	for attempt := 0; attempt < 2; attempt++ {
-		status, _, body, err := s.do(ctx, http.MethodGet, path, headers, nil)
-		if err != nil {
-			return "", err
-		}
-		switch status {
-		case http.StatusOK:
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return "", domain.Wrap(
-				domain.ErrUnauthenticated,
-				"refresh CSRF token",
-				fmt.Errorf("%s rejected (HTTP %d)", label, status),
-			)
-		default:
-			return "", domain.Wrap(
-				domain.ErrMalformedUpstream,
-				"refresh CSRF token",
-				fmt.Errorf("%s returned HTTP %d", label, status),
-			)
-		}
-		if token := parseCSRFToken(body); token != "" {
-			return token, nil
-		}
-		value := parseChallengeCookie(body)
-		if value == "" {
-			return "", nil
-		}
-		s.jar.SetCookies(s.origin, []*http.Cookie{{
-			Name:   "C3VK",
-			Value:  value,
-			Path:   "/",
-			MaxAge: 300,
-		}})
+	status, _, body, err := s.do(ctx, http.MethodGet, path, headers, nil)
+	if err != nil {
+		return "", err
 	}
-	return "", nil
+	switch status {
+	case http.StatusOK:
+		return parseCSRFToken(body), nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "", domain.Wrap(
+			domain.ErrUnauthenticated,
+			"refresh CSRF token",
+			fmt.Errorf("%s rejected (HTTP %d)", label, status),
+		)
+	default:
+		return "", domain.Wrap(
+			domain.ErrMalformedUpstream,
+			"refresh CSRF token",
+			fmt.Errorf("%s returned HTTP %d", label, status),
+		)
+	}
 }
 
 // ClearCSRF discards the cached token so the next EnsureCSRF refreshes it.

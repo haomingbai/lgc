@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/haomingbai/lgc/lib/domain"
 	"github.com/haomingbai/lgc/lib/port"
+	"github.com/haomingbai/lgc/lib/session"
 )
 
 type recordingRequester struct {
@@ -343,5 +348,108 @@ func TestProviderValidateAndDefaultConfig(t *testing.T) {
 	}
 	if err := provider.ValidateConfig(testConfig(t, map[string]any{"unknown": 1})); err == nil {
 		t.Fatal("ValidateConfig accepted unknown field")
+	}
+}
+
+func TestLoadWithSessionHandlesC3VKChallenge(t *testing.T) {
+	var requests int32
+	var jarCheckCookie string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/problem/P1001":
+			if got := request.URL.Query().Get("_contentOnly"); got != "1" {
+				t.Errorf("_contentOnly = %q, want 1", got)
+			}
+			count := atomic.AddInt32(&requests, 1)
+			if count == 1 {
+				writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = fmt.Fprint(writer, `<script>window.open("/problem/P1001?_contentOnly=1","_self");`+
+					`document.cookie="C3VK=problem-c3vk; path=/; max-age=300;"</script>`)
+				return
+			}
+			cookie, err := request.Cookie("C3VK")
+			if err != nil || cookie.Value != "problem-c3vk" {
+				http.Error(writer, "missing C3VK cookie", http.StatusForbidden)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(writer, problemJSON)
+		case "/jar-check":
+			if cookie, err := request.Cookie("C3VK"); err == nil {
+				jarCheckCookie = cookie.Value
+			}
+			_, _ = fmt.Fprint(writer, "ok")
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	sess, err := session.NewSession(session.SessionOptions{
+		BaseURL:        server.URL,
+		RequestTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	loader, err := NewLoader(context.Background(), sess, nil)
+	if err != nil {
+		t.Fatalf("NewLoader: %v", err)
+	}
+	problem, err := loader.Load(context.Background(), "P1001")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if problem.ID != "P1001" || problem.Name != "Sample Problem" {
+		t.Fatalf("problem = %+v", problem)
+	}
+	if got := atomic.LoadInt32(&requests); got != 2 {
+		t.Fatalf("requests = %d, want 2", got)
+	}
+
+	if _, err := sess.Do(context.Background(), port.AuthorizedRequest{
+		Method: http.MethodGet,
+		Path:   "/jar-check",
+	}); err != nil {
+		t.Fatalf("Do /jar-check: %v", err)
+	}
+	if jarCheckCookie != "problem-c3vk" {
+		t.Fatalf("persisted C3VK cookie = %q, want problem-c3vk", jarCheckCookie)
+	}
+}
+
+func TestLoadWithSessionRepeatedC3VKChallengeStopsAfterOneReplay(t *testing.T) {
+	var requests int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(writer, `<script>document.cookie="C3VK=persistent-challenge; path=/; max-age=300;"</script>`)
+	}))
+	defer server.Close()
+
+	sess, err := session.NewSession(session.SessionOptions{
+		BaseURL:        server.URL,
+		RequestTimeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	loader, err := NewLoader(context.Background(), sess, nil)
+	if err != nil {
+		t.Fatalf("NewLoader: %v", err)
+	}
+	_, err = loader.Load(context.Background(), "P1001")
+	if !errors.Is(err, domain.ErrMalformedUpstream) {
+		t.Fatalf("error = %v, want ErrMalformedUpstream", err)
+	}
+	if !strings.Contains(err.Error(), "upstream returned HTML instead of problem JSON") {
+		t.Fatalf("error = %v, want HTML rejection message", err)
+	}
+	if got := atomic.LoadInt32(&requests); got != 2 {
+		t.Fatalf("requests = %d, want 2", got)
 	}
 }

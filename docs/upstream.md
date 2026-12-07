@@ -223,11 +223,13 @@ latest value in the session cookie jar. The live submission CAPTCHA request
 returned the image directly, so a two-request redirect flow is possible but not
 required for every challenge.
 
-`GET /` can answer with a short anti-bot script (about 345 bytes in the
-2026-12-04 observation) instead of the normal HTML. The script sets a `C3VK`
-cookie and reloads the page. The client extracts that value, stores it in the
-jar, and retries `GET /` once. If the retry still has no CSRF metadata, the
-login page is used as an equivalent CSRF source.
+`GET /` (and other `GET` endpoints such as `/auth/login`, `/_lfe/config/auth`,
+`/problem/{pid}?_contentOnly=1`, and `/record/{rid}`) can answer with a short
+anti-bot script (about 345 bytes in the 2026-12-04 observation) instead of the
+normal response. The script sets a `C3VK` cookie and reloads the page. The
+client extracts that value, stores it in the jar, and replays the `GET`
+request at most once. For CSRF acquisition on `GET /`, if the retry still has
+no CSRF metadata, the login page is used as an equivalent CSRF source.
 
 ### CSRF
 
