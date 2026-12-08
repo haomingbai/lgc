@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/haomingbai/lgc/cmd/internal/configuration"
 )
 
 func TestCLIEndToEnd(t *testing.T) {
@@ -16,10 +18,15 @@ func TestCLIEndToEnd(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", configDirectory)
 	t.Setenv("XDG_STATE_HOME", stateDirectory)
 	t.Setenv("HOME", homeDirectory)
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	t.Setenv("LGC_PASSWORD", "secret")
 
 	// Default configuration is silently written on first config-backed command.
-	defaultConfigPath := filepath.Join(configDirectory, "lgc", "config.json")
+	defaultConfigPath, err := configuration.DefaultPath()
+	if err != nil {
+		t.Fatalf("resolve default config path: %v", err)
+	}
 	code, _, stderr := runCLI(t, nil, "config", "show", "--json")
 	if code != 0 {
 		t.Fatalf("config show exit = %d, stderr = %s", code, stderr)
